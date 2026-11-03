@@ -8,15 +8,24 @@ use serde::{Deserialize, Serialize};
 
 use crate::plan::{ByteRange, covers_exactly};
 
-pub const STATE_VERSION: u32 = 1;
+/// Version 2 stopped storing URLs in the clear (they may hold tokens).
+pub const STATE_VERSION: u32 = 2;
 
 /// Everything needed to resume a download safely.
+///
+/// URLs are not stored as given: signed links carry credentials in the
+/// query string, and the state file sits in a user-visible folder. The
+/// request URL is kept only as a SHA-256 identity, plus redacted copies for
+/// people inspecting the file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
     pub version: u32,
-    /// The URL the user asked for.
+    /// [`url_id`] of the URL the user asked for. Decides whether a state
+    /// file belongs to a request.
+    pub url_id: String,
+    /// The requested URL without userinfo or query. Informational only.
     pub url: String,
-    /// The URL after redirects when the download started.
+    /// The URL after redirects, redacted the same way. Informational only.
     pub final_url: String,
     pub etag: Option<String>,
     pub last_modified: Option<String>,
@@ -88,6 +97,12 @@ impl State {
     }
 }
 
+/// A stable identity for a request URL that does not reveal it.
+pub fn url_id(url: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(url.as_bytes()))
+}
+
 /// `name.part` → `name.part.idm`
 pub fn state_path(part: &Path) -> PathBuf {
     let mut s = part.as_os_str().to_owned();
@@ -108,6 +123,7 @@ mod tests {
     fn sample() -> State {
         State {
             version: STATE_VERSION,
+            url_id: url_id("http://x/f"),
             url: "http://x/f".into(),
             final_url: "http://x/f".into(),
             etag: Some("\"e\"".into()),

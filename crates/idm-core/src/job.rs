@@ -19,7 +19,7 @@ use crate::plan::{plan, plan_fixed};
 use crate::probe::{ProbeResult, name_from_url, probe};
 use crate::retry::{ErrorClass, classify};
 use crate::sink::{LocalFile, Sink, canonical_dir, part_path, path_in_dir, sanitize_filename, unique_name};
-use crate::state::{STATE_VERSION, SegmentState, State, state_path};
+use crate::state::{STATE_VERSION, SegmentState, State, state_path, url_id};
 use crate::worker::{self, Ctx, Options, Seg, Table};
 use crate::{Config, EventSender, Inner, JobControl, Request};
 
@@ -201,7 +201,7 @@ fn choose_name(
     let sp = state_path(&part);
     if sp.exists() {
         match State::load(&sp) {
-            Some(s) if s.url == env.req.url => {
+            Some(s) if s.url_id == url_id(&env.req.url) => {
                 if segmented && resumable(&s, base, probe, &part) {
                     return Ok((base.to_owned(), Some(s)));
                 }
@@ -352,8 +352,9 @@ async fn run_segmented(
     }
     let mut state = State {
         version: STATE_VERSION,
-        url: env.req.url.clone(),
-        final_url: probe.final_url.to_string(),
+        url_id: url_id(&env.req.url),
+        url: Url::parse(&env.req.url).map(|u| redact(&u)).unwrap_or_default(),
+        final_url: redact(&probe.final_url),
         etag: probe.etag.clone(),
         last_modified: probe.last_modified.clone(),
         total_size: total,

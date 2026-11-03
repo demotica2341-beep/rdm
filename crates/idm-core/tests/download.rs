@@ -896,3 +896,39 @@ async fn refresh_hook_returning_none_fails_clearly() {
         out.result
     );
 }
+
+#[tokio::test]
+async fn state_file_never_contains_url_secrets() {
+    let srv = TestServer::start(Behavior {
+        token: Some("s3cr3t-token".into()),
+        throttle: Some(2 << 20),
+        ..Behavior::sized(8 << 20)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let base = srv.file_url().replace("http://", "http://alice:hunter2@");
+    let url = format!("{base}?token=s3cr3t-token");
+    let d = dl(cfg());
+    let out = run_with(
+        &d,
+        Request::new(url.clone(), dir.path()).connections(4),
+        |ev, c| {
+            if let Event::Progress(p) = ev
+                && p.downloaded >= 2 << 20
+            {
+                c.pause();
+            }
+        },
+    )
+    .await;
+    assert!(matches!(out.result, Err(Error::Paused)), "{:?}", out.result);
+    let state = std::fs::read_to_string(dir.path().join("file.part.idm")).unwrap();
+    for secret in ["s3cr3t-token", "hunter2", "alice"] {
+        assert!(!state.contains(secret), "state file leaks `{secret}`: {state}");
+    }
+    // The hashed identity still lets the same request resume.
+    srv.update(|b| b.throttle = None);
+    let out = run(&d, Request::new(url, dir.path())).await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    assert_eq!(out.count(|e| matches!(e, Event::Restarted { .. })), 0);
+}
