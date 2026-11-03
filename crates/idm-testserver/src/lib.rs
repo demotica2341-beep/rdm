@@ -44,6 +44,9 @@ pub struct Behavior {
     pub last_modified: bool,
     /// Omit `Content-Length` and use chunked encoding (full responses only).
     pub chunked: bool,
+    /// Honor ranges but never reveal the total size: `Content-Range` says
+    /// `/*` and no response carries `Content-Length`.
+    pub hide_total: bool,
     /// Bytes per second per response.
     pub throttle: Option<u64>,
     /// Bytes per second shared by all responses (a saturated link).
@@ -78,6 +81,7 @@ impl Default for Behavior {
             etag: true,
             last_modified: true,
             chunked: false,
+            hide_total: false,
             throttle: None,
             total_throttle: None,
             uneven: Vec::new(),
@@ -381,13 +385,17 @@ async fn file(
         let shown_start = if lie { start + 1 } else { start };
         builder = builder.header(
             header::CONTENT_RANGE,
-            format!("bytes {shown_start}-{end_incl}/{size}"),
+            if b.hide_total {
+                format!("bytes {shown_start}-{end_incl}/*")
+            } else {
+                format!("bytes {shown_start}-{end_incl}/{size}")
+            },
         );
         sh.stats.partial_responses.fetch_add(1, Ordering::SeqCst);
     } else {
         sh.stats.full_responses.fetch_add(1, Ordering::SeqCst);
     }
-    if !(b.chunked && code == StatusCode::OK) {
+    if !b.hide_total && !(b.chunked && code == StatusCode::OK) {
         builder = builder.header(header::CONTENT_LENGTH, len);
     }
     if len == 0 {

@@ -80,7 +80,7 @@ Security:
 ## Tests
 
 ```text
-cargo test --workspace                       # ~80 tests, ~45 s
+cargo test --workspace                       # ~100 tests, ~55 s
 IDM_CRASH_ITERS=100 cargo test -p idm-cli --test crash -- --nocapture
 cargo test --release -p idm-core --test perf -- --ignored --nocapture --test-threads=1
 ```
@@ -89,9 +89,12 @@ See [bench/RESULTS.md](bench/RESULTS.md) for recorded numbers.
 
 ## Known limitations
 
-- On Windows, pre-allocation is not sparse. A write far into a new file makes
-  NTFS zero-fill up to that offset first.
-- Downloads with no `ETag`/`Last-Modified` cannot be resumed safely, so
-  they restart from zero.
-- Single-stream mode (no range support) cannot resume.
-- The state is JSON next to the file. SQLite is planned for the server.
+- Downloads with no `ETag`/`Last-Modified` cannot be resumed safely across
+  runs, so they restart from zero.
+- A server with no range support gets one stream that restarts from zero on
+  any failure. A server with ranges but no reported size gets one stream
+  that continues after failures within a run, but cannot resume after the
+  process exits (the state file needs a size).
+- The state file is JSON next to the download. It stores a hash of the URL,
+  not the URL itself. SQLite is planned for the server.
+- CI runs on Linux and Windows. macOS is not tested.

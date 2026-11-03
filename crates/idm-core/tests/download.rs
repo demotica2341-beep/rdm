@@ -932,3 +932,63 @@ async fn state_file_never_contains_url_secrets() {
     assert_eq!(sha_file(out.path()), srv.sha256());
     assert_eq!(out.count(|e| matches!(e, Event::Restarted { .. })), 0);
 }
+
+#[tokio::test]
+async fn unknown_size_with_ranges_continues_after_drops() {
+    // Ranges work but the size is never revealed: one stream, and each
+    // dropped connection continues where it stopped instead of restarting.
+    let srv = TestServer::start(Behavior {
+        hide_total: true,
+        drop_first: 3,
+        ..Behavior::sized(6 << 20)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(
+        &dl(cfg()),
+        Request::new(srv.file_url(), dir.path()).connections(4),
+    )
+    .await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    assert!(
+        out.count(|e| matches!(
+            e,
+            Event::Started {
+                total: None,
+                ranges: false,
+                ..
+            }
+        )) == 1
+    );
+    assert_eq!(out.count(|e| matches!(e, Event::Retrying { .. })), 3);
+    // Only the first GET was a full response; the three retries were ranges.
+    assert_eq!(srv.stats().full_responses.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn unknown_size_resume_detects_changed_file() {
+    let srv = Arc::new(
+        TestServer::start(Behavior {
+            hide_total: true,
+            drop_first: 1,
+            ..Behavior::sized(6 << 20)
+        })
+        .await,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    // A slow backoff leaves time to change the file before the retry.
+    let mut c = cfg();
+    c.backoff.base = Duration::from_millis(600);
+    c.backoff.cap = Duration::from_millis(600);
+    let s2 = srv.clone();
+    let out = run_with(&dl(c), Request::new(srv.file_url(), dir.path()), move |ev, _| {
+        if matches!(ev, Event::Retrying { .. }) {
+            s2.update(|b| b.version += 1);
+        }
+    })
+    .await;
+    // The retry sent If-Range with the old ETag, got the whole new file,
+    // and started over: the result is entirely the new version.
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    assert_eq!(srv.stats().full_responses.load(Ordering::SeqCst), 2);
+}

@@ -838,13 +838,20 @@ async fn run_single(env: &Env<'_>, probe: &ProbeResult, name: &str, final_path: 
     };
 
     let backoff = &cfg.backoff;
+    let resumable = probe.ranges_unknown_size;
+    let mut pos = 0u64;
     let mut attempt = 0;
     let result = loop {
         let (url, url_gen) = ctx.current_url();
-        let e = match stream_single(&ctx, &url, probe.size, cfg.max_file_size).await {
-            Ok(n) => break Ok(n),
+        let before = pos;
+        let r = stream_single(&ctx, &url, probe.size, cfg.max_file_size, &mut pos, resumable).await;
+        let e = match r {
+            Ok(()) => break Ok(pos),
             Err(e) => e,
         };
+        if resumable && pos > before {
+            attempt = 0; // progress was kept; count only failures in a row
+        }
         if matches!(e, Error::Cancelled) {
             break Err(e);
         }
@@ -897,23 +904,71 @@ async fn run_single(env: &Env<'_>, probe: &ProbeResult, name: &str, final_path: 
     }
 }
 
-/// One full GET, written from offset zero.
-async fn stream_single(ctx: &Ctx, url: &Url, expected: Option<u64>, max: Option<u64>) -> Result<u64> {
-    let s = ctx.sink.clone();
-    blocking(move || Ok(s.set_len(0)?)).await?;
-    ctx.received.store(0, Ordering::Relaxed);
-    let no_headers = reqwest::header::HeaderMap::new();
+/// One GET of the whole file, or of the rest of it from `*pos` when the
+/// server honors ranges (`resumable`). `*pos` always counts bytes written
+/// to the sink, so after a failure it is where the next attempt continues.
+///
+/// Continuing sends `If-Range`: if the file changed, the server answers 200
+/// with the whole new file, and we start over from zero with that response,
+/// so two versions are never mixed.
+async fn stream_single(
+    ctx: &Ctx,
+    url: &Url,
+    expected: Option<u64>,
+    max: Option<u64>,
+    pos: &mut u64,
+    resumable: bool,
+) -> Result<()> {
+    use reqwest::header::{CONTENT_RANGE, IF_RANGE, RANGE};
+    if !resumable {
+        *pos = 0;
+    }
+    let mut headers = reqwest::header::HeaderMap::new();
+    if *pos > 0 {
+        headers.insert(RANGE, format!("bytes={}-", *pos).parse().expect("ascii"));
+        if let Some(v) = ctx.if_range.as_deref().and_then(|v| v.parse().ok()) {
+            headers.insert(IF_RANGE, v);
+        }
+    }
     let (_, resp) = tokio::select! {
         _ = ctx.stop.cancelled() => return Err(Error::Cancelled),
-        r = ctx.client.get(url, &no_headers) => r?,
+        r = ctx.client.get(url, &headers) => r?,
     };
-    if resp.status() != reqwest::StatusCode::OK {
-        return Err(status_error(&resp));
+    match resp.status() {
+        reqwest::StatusCode::PARTIAL_CONTENT if *pos > 0 => {
+            let start = resp
+                .headers()
+                .get(CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(crate::probe::parse_content_range)
+                .map(|cr| cr.start);
+            if start != Some(*pos) {
+                return Err(Error::RangeMismatch(format!(
+                    "asked for {}-, got start {start:?}",
+                    *pos
+                )));
+            }
+        }
+        reqwest::StatusCode::OK => {
+            if *pos > 0 {
+                tracing::info!(from = *pos, "server sent the whole file; starting over");
+            }
+            *pos = 0;
+        }
+        _ => return Err(status_error(&resp)),
     }
+    if *pos == 0 {
+        let s = ctx.sink.clone();
+        blocking(move || Ok(s.set_len(0)?)).await?;
+    }
+    ctx.received.store(*pos, Ordering::Relaxed);
     if let (Some(len), Some(limit)) = (resp.content_length(), max)
-        && len > limit
+        && *pos + len > limit
     {
-        return Err(Error::FileTooLarge { size: len, limit });
+        return Err(Error::FileTooLarge {
+            size: *pos + len,
+            limit,
+        });
     }
     ctx.transferring.fetch_add(1, Ordering::Relaxed);
     struct Dec<'a>(&'a AtomicUsize);
@@ -926,15 +981,7 @@ async fn stream_single(ctx: &Ctx, url: &Url, expected: Option<u64>, max: Option<
 
     let mut stream = resp.bytes_stream();
     let mut buf: Vec<u8> = Vec::with_capacity(ctx.opts.write_buffer);
-    let mut pos: u64 = 0;
     let stall = ctx.opts.stall_timeout;
-    let write = |buf: Vec<u8>, off: u64| {
-        let sink = ctx.sink.clone();
-        blocking(move || {
-            sink.write_at(off, &buf)?;
-            Ok(buf)
-        })
-    };
     loop {
         let next = tokio::select! {
             biased;
@@ -942,39 +989,56 @@ async fn stream_single(ctx: &Ctx, url: &Url, expected: Option<u64>, max: Option<
             r = tokio::time::timeout(stall, stream.next()) => r,
         };
         match next {
-            Err(_) => return Err(Error::Stalled(stall)),
-            Ok(Some(Err(e))) => return Err(Error::from_reqwest(e)),
+            Err(_) => {
+                flush_single(ctx, &mut buf, pos).await?;
+                return Err(Error::Stalled(stall));
+            }
+            Ok(Some(Err(e))) => {
+                flush_single(ctx, &mut buf, pos).await?;
+                return Err(Error::from_reqwest(e));
+            }
             Ok(Some(Ok(chunk))) => {
                 worker::throttle(&ctx.limiters, chunk.len()).await;
                 ctx.received.fetch_add(chunk.len() as u64, Ordering::Relaxed);
                 buf.extend_from_slice(&chunk);
-                let total = pos + buf.len() as u64;
+                let total = *pos + buf.len() as u64;
                 if let Some(limit) = max
                     && total > limit
                 {
                     return Err(Error::FileTooLarge { size: total, limit });
                 }
                 if buf.len() >= ctx.opts.write_buffer {
-                    let len = buf.len() as u64;
-                    let mut b = write(std::mem::take(&mut buf), pos).await?;
-                    pos += len;
-                    b.clear();
-                    buf = b;
+                    flush_single(ctx, &mut buf, pos).await?;
                 }
             }
             Ok(None) => {
-                if !buf.is_empty() {
-                    let len = buf.len() as u64;
-                    write(std::mem::take(&mut buf), pos).await?;
-                    pos += len;
-                }
+                flush_single(ctx, &mut buf, pos).await?;
                 if let Some(e) = expected
-                    && pos < e
+                    && *pos < e
                 {
-                    return Err(Error::BodyEndedEarly { expected: e - pos });
+                    return Err(Error::BodyEndedEarly { expected: e - *pos });
                 }
-                return Ok(pos);
+                return Ok(());
             }
         }
     }
+}
+
+/// Writes `buf` at `*pos` and advances it, reusing the buffer.
+async fn flush_single(ctx: &Ctx, buf: &mut Vec<u8>, pos: &mut u64) -> Result<()> {
+    if buf.is_empty() {
+        return Ok(());
+    }
+    let data = std::mem::take(buf);
+    let sink = ctx.sink.clone();
+    let off = *pos;
+    let mut data = blocking(move || {
+        sink.write_at(off, &data)?;
+        Ok(data)
+    })
+    .await?;
+    *pos += data.len() as u64;
+    data.clear();
+    *buf = data;
+    Ok(())
 }

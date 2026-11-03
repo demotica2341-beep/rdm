@@ -17,8 +17,13 @@ pub struct ProbeResult {
     pub size: Option<u64>,
     pub etag: Option<String>,
     pub last_modified: Option<String>,
-    /// True only if a `Range: bytes=0-0` request came back as a valid `206`.
+    /// True only if a `Range: bytes=0-0` request came back as a valid `206`
+    /// that also gave the total size. Required for segmented downloads.
     pub ranges: bool,
+    /// The server honors ranges but would not say how big the file is
+    /// (`Content-Range: bytes 0-0/*`). Segments cannot be planned, but a
+    /// single stream can continue from where it stopped.
+    pub ranges_unknown_size: bool,
     /// Filename from `Content-Disposition`, unsanitized.
     pub disposition_name: Option<String>,
 }
@@ -49,7 +54,7 @@ pub async fn probe(client: &HttpClient, url: &Url) -> Result<ProbeResult> {
         .as_deref()
         .and_then(parse_content_disposition);
 
-    let (size, ranges) = match resp.status() {
+    let (size, ranges, ranges_unknown_size) = match resp.status() {
         StatusCode::PARTIAL_CONTENT => {
             match header_str(h, header::CONTENT_RANGE)
                 .as_deref()
@@ -59,20 +64,20 @@ pub async fn probe(client: &HttpClient, url: &Url) -> Result<ProbeResult> {
                     start: 0,
                     end: 0,
                     total: Some(total),
-                }) => (Some(total), true),
-                // Valid 206 but unknown total: we cannot plan segments.
+                }) => (Some(total), true, false),
+                // Valid 206 but unknown total: no segments, but resumable.
                 Some(ContentRange {
                     start: 0,
                     end: 0,
                     total: None,
-                }) => (None, false),
+                }) => (None, false, true),
                 _ => return Err(Error::RangeMismatch("probe got a bad Content-Range".into())),
             }
         }
         StatusCode::RANGE_NOT_SATISFIABLE => {
             // `bytes */0` means an empty file.
             match header_str(h, header::CONTENT_RANGE).as_deref() {
-                Some(v) if v.trim() == "bytes */0" => (Some(0), false),
+                Some(v) if v.trim() == "bytes */0" => (Some(0), false, false),
                 _ => return Err(status_error(&resp)),
             }
         }
@@ -81,9 +86,9 @@ pub async fn probe(client: &HttpClient, url: &Url) -> Result<ProbeResult> {
                 .get(header::CONTENT_ENCODING)
                 .is_none_or(|v| v.as_bytes().eq_ignore_ascii_case(b"identity"));
             let len = if identity { resp.content_length() } else { None };
-            (len, false)
+            (len, false, false)
         }
-        s if s.is_success() => (None, false),
+        s if s.is_success() => (None, false, false),
         _ => return Err(status_error(&resp)),
     };
     // Dropping the response closes the connection without reading the body.
@@ -94,6 +99,7 @@ pub async fn probe(client: &HttpClient, url: &Url) -> Result<ProbeResult> {
         etag,
         last_modified,
         ranges,
+        ranges_unknown_size,
         disposition_name,
     })
 }
@@ -278,6 +284,7 @@ mod tests {
             etag: Some("W/\"abc\"".into()),
             last_modified: Some("Wed, 21 Oct 2015 07:28:00 GMT".into()),
             ranges: true,
+            ranges_unknown_size: false,
             disposition_name: None,
         };
         assert_eq!(r.if_range(), r.last_modified.as_deref());
