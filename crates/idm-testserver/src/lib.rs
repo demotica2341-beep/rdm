@@ -52,6 +52,9 @@ pub struct Behavior {
     pub uneven: Vec<u64>,
     /// Drop the connection at a random point in the first N body responses.
     pub drop_first: usize,
+    /// Send a `Content-Range` that does not match the request (start off by
+    /// one) on the first N non-probe partial responses. The body is correct.
+    pub bad_range_first: usize,
     /// Stop sending (but keep the connection open) after this many bytes in
     /// the first N body responses.
     pub stall_first: usize,
@@ -79,6 +82,7 @@ impl Default for Behavior {
             total_throttle: None,
             uneven: Vec::new(),
             drop_first: 0,
+            bad_range_first: 0,
             stall_first: 0,
             stall_after: 0,
             too_many: 0..0,
@@ -167,6 +171,8 @@ pub struct Stats {
     pub full_responses: AtomicUsize,
     pub active: AtomicUsize,
     pub max_active: AtomicUsize,
+    /// Partial responses sent with a deliberately wrong `Content-Range`.
+    pub bad_ranges: AtomicUsize,
 }
 
 struct Shared {
@@ -368,7 +374,15 @@ async fn file(
     let len = if size == 0 { 0 } else { end_incl - start + 1 };
     builder = builder.status(code);
     if code == StatusCode::PARTIAL_CONTENT {
-        builder = builder.header(header::CONTENT_RANGE, format!("bytes {start}-{end_incl}/{size}"));
+        let lie = !is_probe
+            && end_incl > start
+            && sh.stats.bad_ranges.load(Ordering::SeqCst) < b.bad_range_first
+            && sh.stats.bad_ranges.fetch_add(1, Ordering::SeqCst) < b.bad_range_first;
+        let shown_start = if lie { start + 1 } else { start };
+        builder = builder.header(
+            header::CONTENT_RANGE,
+            format!("bytes {shown_start}-{end_incl}/{size}"),
+        );
         sh.stats.partial_responses.fetch_add(1, Ordering::SeqCst);
     } else {
         sh.stats.full_responses.fetch_add(1, Ordering::SeqCst);

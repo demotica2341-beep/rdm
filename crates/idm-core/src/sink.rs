@@ -363,4 +363,36 @@ mod tests {
         assert_eq!(std::fs::read(&final_path).unwrap(), b"helloworld");
         assert!(!part_path(&final_path).exists());
     }
+
+    /// Hostile-looking input: separators, dots, Windows-forbidden and control
+    /// characters, spaces, look-alike slashes, bidi overrides, reserved names.
+    fn hostile() -> impl proptest::strategy::Strategy<Value = String> {
+        use proptest::prelude::*;
+        prop_oneof![
+            any::<String>(),
+            r#"[./\\a-zA-Z0-9:*?"<>| \x00-\x1f\u{2215}\u{202E}é]{0,400}"#,
+            r"(CON|nul|Com1|LPT9|AUX|prn)(\.[a-z]{0,4}){0,2}[ .]{0,3}",
+        ]
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn sanitized_names_are_always_safe(raw in hostile()) {
+            let s = sanitize_filename(&raw);
+            proptest::prop_assert!(!s.is_empty());
+            proptest::prop_assert!(s.len() <= MAX_NAME_BYTES, "{} bytes", s.len());
+            proptest::prop_assert!(
+                !s.chars().any(|c| c.is_control() || r#"/\<>:"|?*"#.contains(c)),
+                "{:?}", s
+            );
+            proptest::prop_assert!(!s.starts_with(['.', ' ']) && !s.ends_with(['.', ' ']), "{:?}", s);
+            let stem = s.split('.').next().unwrap().trim_end().to_ascii_uppercase();
+            proptest::prop_assert!(!RESERVED.iter().any(|r| r.eq_ignore_ascii_case(&stem)), "{:?}", s);
+            let dir = std::env::temp_dir();
+            let p = path_in_dir(&dir, &s);
+            proptest::prop_assert!(p.is_ok(), "{:?}: {:?}", s, p);
+            // Idempotent: sanitizing a safe name changes nothing.
+            proptest::prop_assert_eq!(sanitize_filename(&s), s);
+        }
+    }
 }

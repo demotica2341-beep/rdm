@@ -284,4 +284,32 @@ mod tests {
         r.etag = Some("\"strong\"".into());
         assert_eq!(r.if_range(), Some("\"strong\""));
     }
+
+    proptest::proptest! {
+        #[test]
+        fn header_parsers_never_panic(v in r"\PC{0,200}") {
+            let _ = parse_content_disposition(&v);
+            if let Some(cr) = parse_content_range(&v) {
+                proptest::prop_assert!(cr.start <= cr.end);
+                if let Some(t) = cr.total {
+                    proptest::prop_assert!(cr.end < t);
+                }
+            }
+        }
+
+        #[test]
+        fn content_range_roundtrip(start in 0u64..u64::MAX / 4, len in 0u64..(1 << 40), extra in 1u64..(1 << 40)) {
+            let end = start + len;
+            let total = end + extra;
+            let parsed = parse_content_range(&format!("bytes {start}-{end}/{total}"));
+            proptest::prop_assert_eq!(parsed, Some(ContentRange { start, end, total: Some(total) }));
+        }
+
+        #[test]
+        fn disposition_filename_star_roundtrip(name in r"[a-zA-Z0-9 ._()\u{e9}\u{20ac}-]{1,60}") {
+            let enc = percent_encoding::utf8_percent_encode(&name, percent_encoding::NON_ALPHANUMERIC);
+            let v = format!("attachment; filename=\"fallback\"; filename*=UTF-8''{enc}");
+            proptest::prop_assert_eq!(parse_content_disposition(&v), Some(name));
+        }
+    }
 }

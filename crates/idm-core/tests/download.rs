@@ -836,3 +836,63 @@ async fn slow_connection_is_replaced() {
     // Without replacement the slow 2 MiB segment would take ~64 s.
     assert!(start.elapsed() < Duration::from_secs(8), "{:?}", start.elapsed());
 }
+
+#[tokio::test]
+async fn mismatched_content_range_fails_only_that_segment() {
+    // Bodies are correct, but the headers claim a different range. Writing
+    // them at the claimed offset would corrupt the file, so each such
+    // response must be rejected and its segment retried.
+    let srv = TestServer::start(Behavior {
+        bad_range_first: 3,
+        ..Behavior::sized(8 << 20)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(
+        &dl(cfg()),
+        Request::new(srv.file_url(), dir.path()).connections(4),
+    )
+    .await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    assert!(srv.stats().bad_ranges.load(Ordering::SeqCst) >= 3);
+    let rejected =
+        out.count(|e| matches!(e, Event::Retrying { reason, .. } if reason.contains("invalid range")));
+    assert!(rejected >= 3, "{:#?}", out.events);
+}
+
+#[tokio::test]
+async fn expired_link_at_probe_is_refreshed() {
+    let srv = TestServer::start(Behavior {
+        token: Some("fresh".into()),
+        ..Behavior::sized(2 << 20)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let fresh = format!("{}?token=fresh", srv.file_url());
+    let hook: idm_core::RefreshHook = Arc::new(move || {
+        let u = fresh.clone();
+        Box::pin(async move { Some(u) })
+    });
+    let req = Request::new(format!("{}?token=stale", srv.file_url()), dir.path()).refresh_url(hook);
+    let out = run(&dl(cfg()), req).await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    assert_eq!(out.count(|e| matches!(e, Event::UrlRefreshed)), 1);
+}
+
+#[tokio::test]
+async fn refresh_hook_returning_none_fails_clearly() {
+    let srv = TestServer::start(Behavior {
+        token: Some("fresh".into()),
+        ..Behavior::sized(1000)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let hook: idm_core::RefreshHook = Arc::new(|| Box::pin(async { None }));
+    let req = Request::new(srv.file_url(), dir.path()).refresh_url(hook);
+    let out = run(&dl(cfg()), req).await;
+    assert!(
+        matches!(out.result, Err(Error::LinkExpired(403))),
+        "{:?}",
+        out.result
+    );
+}
