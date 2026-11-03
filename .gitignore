@@ -1,0 +1,4 @@
+/target
+*.part
+*.part.idm
+*.part.idm.tmp

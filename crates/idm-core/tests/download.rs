@@ -1,0 +1,763 @@
+//! End-to-end downloads against the mock server. Every successful case ends
+//! with a SHA-256 comparison against the generated content.
+
+mod common;
+
+use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use common::{cfg, list, run, run_with, sha_file};
+use idm_core::{Config, Downloader, Error, Event, Request};
+use idm_testserver::{Behavior, RangeMode, TestServer};
+
+fn dl(cfg: Config) -> Downloader {
+    Downloader::new(cfg).unwrap()
+}
+
+#[tokio::test]
+async fn single_connection() {
+    let srv = TestServer::start(Behavior::sized(3 << 20)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(
+        &dl(cfg()),
+        Request::new(srv.file_url(), dir.path()).connections(1),
+    )
+    .await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    assert_eq!(list(dir.path()), vec!["file"]);
+    assert!(out.count(|e| matches!(e, Event::Started { segments: 1, .. })) == 1);
+    assert!(matches!(out.events.last(), Some(Event::Finished { .. })));
+}
+
+#[tokio::test]
+async fn segmented_eight_connections() {
+    let srv = TestServer::start(Behavior::sized(32 << 20)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(
+        &dl(cfg()),
+        Request::new(srv.file_url(), dir.path()).connections(8),
+    )
+    .await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    assert!(out.count(|e| matches!(e, Event::Started { segments: 8, .. })) == 1);
+    assert!(srv.stats().partial_responses.load(Ordering::SeqCst) >= 9); // probe + 8
+    assert_eq!(out.count(|e| matches!(e, Event::SegmentDone { .. })), 8);
+}
+
+#[tokio::test]
+async fn progress_is_rate_limited_not_per_chunk() {
+    let srv = TestServer::start(Behavior {
+        throttle: Some(1 << 20),
+        ..Behavior::sized(4 << 20)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(
+        &dl(cfg()),
+        Request::new(srv.file_url(), dir.path()).connections(4),
+    )
+    .await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    // ~1 s at a 50 ms interval: far fewer events than the 256 chunks sent.
+    let n = out.count(|e| matches!(e, Event::Progress(_)));
+    assert!((5..=60).contains(&n), "{n} progress events");
+}
+
+#[tokio::test]
+async fn small_file_stays_on_one_connection() {
+    let srv = TestServer::start(Behavior::sized(300_000)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(
+        &dl(cfg()),
+        Request::new(srv.file_url(), dir.path()).connections(8),
+    )
+    .await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    assert!(out.count(|e| matches!(e, Event::Started { segments: 1, .. })) == 1);
+}
+
+#[tokio::test]
+async fn empty_file() {
+    let srv = TestServer::start(Behavior::sized(0)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(&dl(cfg()), Request::new(srv.file_url(), dir.path())).await;
+    assert_eq!(std::fs::metadata(out.path()).unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn no_range_support_uses_single_stream() {
+    let srv = TestServer::start(Behavior {
+        ranges: RangeMode::None,
+        ..Behavior::sized(5 << 20)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(
+        &dl(cfg()),
+        Request::new(srv.file_url(), dir.path()).connections(8),
+    )
+    .await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    assert!(out.count(|e| matches!(e, Event::Started { ranges: false, .. })) == 1);
+}
+
+#[tokio::test]
+async fn accept_ranges_header_alone_is_not_trusted() {
+    let srv = TestServer::start(Behavior {
+        ranges: RangeMode::ClaimsButIgnores,
+        ..Behavior::sized(5 << 20)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(
+        &dl(cfg()),
+        Request::new(srv.file_url(), dir.path()).connections(8),
+    )
+    .await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    assert!(out.count(|e| matches!(e, Event::Started { ranges: false, .. })) == 1);
+    assert_eq!(srv.stats().partial_responses.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn lying_server_falls_back_to_single_stream() {
+    let srv = TestServer::start(Behavior {
+        ranges: RangeMode::Lying,
+        ..Behavior::sized(6 << 20)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(
+        &dl(cfg()),
+        Request::new(srv.file_url(), dir.path()).connections(4),
+    )
+    .await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    assert_eq!(out.count(|e| matches!(e, Event::FallbackSingleStream { .. })), 1);
+    assert_eq!(list(dir.path()), vec!["file"]);
+}
+
+#[tokio::test]
+async fn chunked_unknown_size() {
+    let srv = TestServer::start(Behavior {
+        ranges: RangeMode::None,
+        chunked: true,
+        ..Behavior::sized(3 << 20)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(&dl(cfg()), Request::new(srv.file_url(), dir.path())).await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    assert!(out.count(|e| matches!(e, Event::Started { total: None, .. })) == 1);
+}
+
+#[tokio::test]
+async fn dropped_connections_are_retried() {
+    let srv = TestServer::start(Behavior {
+        drop_first: 6,
+        ..Behavior::sized(16 << 20)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(
+        &dl(cfg()),
+        Request::new(srv.file_url(), dir.path()).connections(4),
+    )
+    .await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    assert!(out.count(|e| matches!(e, Event::Retrying { .. })) >= 4);
+}
+
+#[tokio::test]
+async fn dropped_connection_in_single_stream_restarts() {
+    let srv = TestServer::start(Behavior {
+        ranges: RangeMode::None,
+        drop_first: 2,
+        ..Behavior::sized(4 << 20)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(&dl(cfg()), Request::new(srv.file_url(), dir.path())).await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    assert_eq!(out.count(|e| matches!(e, Event::Retrying { .. })), 2);
+}
+
+#[tokio::test]
+async fn stalled_streams_are_dropped_and_retried() {
+    let srv = TestServer::start(Behavior {
+        stall_first: 2,
+        stall_after: 100_000,
+        ..Behavior::sized(8 << 20)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let start = Instant::now();
+    let out = run(
+        &dl(cfg()),
+        Request::new(srv.file_url(), dir.path()).connections(4),
+    )
+    .await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    let stalls = out.count(|e| matches!(e, Event::Retrying { reason, .. } if reason.contains("stalled")));
+    assert!(stalls >= 1, "{:#?}", out.events);
+    assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+#[tokio::test]
+async fn too_many_requests_honors_retry_after() {
+    let srv = TestServer::start(Behavior {
+        too_many: 0..3,
+        retry_after_secs: 1,
+        ..Behavior::sized(4 << 20)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let start = Instant::now();
+    let out = run(
+        &dl(cfg()),
+        Request::new(srv.file_url(), dir.path()).connections(4),
+    )
+    .await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    // The probe saw three 429s, each with Retry-After: 1.
+    assert!(start.elapsed() >= Duration::from_secs(3), "{:?}", start.elapsed());
+    assert_eq!(out.count(|e| matches!(e, Event::Retrying { .. })), 3);
+}
+
+#[tokio::test]
+async fn intermittent_503() {
+    let srv = TestServer::start(Behavior {
+        unavailable_every: Some(3),
+        ..Behavior::sized(16 << 20)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(
+        &dl(cfg()),
+        Request::new(srv.file_url(), dir.path()).connections(6),
+    )
+    .await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    assert!(out.count(|e| matches!(e, Event::Retrying { .. })) >= 1);
+}
+
+#[tokio::test]
+async fn not_found_fails_immediately() {
+    let srv = TestServer::start(Behavior::sized(1000)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(&dl(cfg()), Request::new(srv.url("/nope"), dir.path())).await;
+    assert!(
+        matches!(out.result, Err(Error::NotFound(404))),
+        "{:?}",
+        out.result
+    );
+    assert_eq!(out.count(|e| matches!(e, Event::Retrying { .. })), 0);
+    assert!(matches!(out.events.last(), Some(Event::Failed { .. })));
+}
+
+#[tokio::test]
+async fn retries_give_up_eventually() {
+    let srv = TestServer::start(Behavior {
+        unavailable_every: Some(1),
+        ..Behavior::sized(1000)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(&dl(cfg()), Request::new(srv.file_url(), dir.path())).await;
+    assert!(
+        matches!(out.result, Err(Error::HttpStatus { status: 503, .. })),
+        "{:?}",
+        out.result
+    );
+    assert_eq!(srv.stats().requests.load(Ordering::SeqCst), 8);
+}
+
+async fn pause_midway(dl: &Downloader, srv: &TestServer, dir: &std::path::Path, at: u64) -> u64 {
+    let out = run_with(dl, Request::new(srv.file_url(), dir).connections(4), |ev, c| {
+        if let Event::Progress(p) = ev
+            && p.downloaded >= at
+        {
+            c.pause();
+        }
+    })
+    .await;
+    assert!(matches!(out.result, Err(Error::Paused)), "{:?}", out.result);
+    let Some(Event::Paused { downloaded }) = out.events.last() else {
+        panic!("{:?}", out.events.last())
+    };
+    *downloaded
+}
+
+#[tokio::test]
+async fn pause_and_resume() {
+    let srv = TestServer::start(Behavior {
+        throttle: Some(2 << 20),
+        ..Behavior::sized(8 << 20)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let d = dl(cfg());
+    let saved = pause_midway(&d, &srv, dir.path(), 2 << 20).await;
+    assert!(saved > 0);
+    assert_eq!(list(dir.path()), vec!["file.part", "file.part.idm"]);
+
+    let before = srv.stats().requests.load(Ordering::SeqCst);
+    let out = run(&d, Request::new(srv.file_url(), dir.path()).connections(4)).await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    let resumed = out.events.iter().find_map(|e| match e {
+        Event::Started { resumed_from, .. } => Some(*resumed_from),
+        _ => None,
+    });
+    assert_eq!(resumed, Some(saved));
+    assert_eq!(out.count(|e| matches!(e, Event::Restarted { .. })), 0);
+    assert_eq!(list(dir.path()), vec!["file"]);
+    assert!(srv.stats().requests.load(Ordering::SeqCst) > before);
+}
+
+#[tokio::test]
+async fn changed_etag_on_resume_restarts_from_zero() {
+    let srv = TestServer::start(Behavior {
+        throttle: Some(2 << 20),
+        ..Behavior::sized(8 << 20)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let d = dl(cfg());
+    pause_midway(&d, &srv, dir.path(), 2 << 20).await;
+    let old_sha = srv.sha256();
+    srv.update(|b| {
+        b.version += 1;
+        b.throttle = None;
+    });
+    let out = run(&d, Request::new(srv.file_url(), dir.path())).await;
+    assert_ne!(old_sha, srv.sha256());
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    assert_eq!(out.count(|e| matches!(e, Event::Restarted { .. })), 1);
+    assert_eq!(list(dir.path()), vec!["file"]);
+}
+
+/// One slow connection, so fast workers finish early and steal work, making
+/// new requests after the change.
+fn uneven(size: u64) -> Behavior {
+    Behavior {
+        uneven: vec![4 << 20, 4 << 20, 4 << 20, 256 << 10],
+        ..Behavior::sized(size)
+    }
+}
+
+#[tokio::test]
+async fn file_changing_mid_download_restarts() {
+    let srv = Arc::new(TestServer::start(uneven(8 << 20)).await);
+    let dir = tempfile::tempdir().unwrap();
+    let s2 = srv.clone();
+    let mut changed = false;
+    let c = Config {
+        min_segment_size: 256 << 10,
+        ..cfg()
+    };
+    let out = run_with(
+        &dl(c),
+        Request::new(srv.file_url(), dir.path()).connections(4),
+        move |ev, _| {
+            if let Event::Progress(p) = ev
+                && !changed
+                && p.downloaded > (1 << 20)
+            {
+                changed = true;
+                s2.update(|b| {
+                    b.version += 1;
+                    b.uneven.clear();
+                });
+            }
+        },
+    )
+    .await;
+    // The first request after the change sends If-Range with the old ETag,
+    // gets a full 200, and the job starts over: never a mix of versions.
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    assert!(out.count(|e| matches!(e, Event::Restarted { .. })) >= 1);
+    assert_eq!(list(dir.path()), vec!["file"]);
+}
+
+#[tokio::test]
+async fn cancel_removes_partial_files() {
+    let srv = TestServer::start(Behavior {
+        throttle: Some(1 << 20),
+        ..Behavior::sized(8 << 20)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = run_with(&dl(cfg()), Request::new(srv.file_url(), dir.path()), |ev, c| {
+        if let Event::Progress(p) = ev
+            && p.downloaded > 500_000
+        {
+            c.cancel();
+        }
+    })
+    .await;
+    assert!(matches!(out.result, Err(Error::Cancelled)));
+    assert!(matches!(out.events.last(), Some(Event::Cancelled)));
+    assert!(list(dir.path()).is_empty(), "{:?}", list(dir.path()));
+}
+
+#[tokio::test]
+async fn corrupt_state_file_starts_fresh() {
+    let srv = TestServer::start(Behavior::sized(2 << 20)).await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("file.part"), vec![7u8; 2 << 20]).unwrap();
+    std::fs::write(dir.path().join("file.part.idm"), b"{ not json").unwrap();
+    let out = run(&dl(cfg()), Request::new(srv.file_url(), dir.path())).await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    assert_eq!(out.count(|e| matches!(e, Event::Restarted { .. })), 1);
+    assert_eq!(list(dir.path()), vec!["file"]);
+}
+
+#[tokio::test]
+async fn no_validators_means_no_resume() {
+    let srv = TestServer::start(Behavior {
+        etag: false,
+        last_modified: false,
+        throttle: Some(2 << 20),
+        ..Behavior::sized(8 << 20)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let d = dl(cfg());
+    pause_midway(&d, &srv, dir.path(), 2 << 20).await;
+    srv.update(|b| b.throttle = None);
+    let out = run(&d, Request::new(srv.file_url(), dir.path())).await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    assert_eq!(out.count(|e| matches!(e, Event::Restarted { .. })), 1);
+}
+
+#[tokio::test]
+async fn checksum_verification() {
+    let srv = TestServer::start(Behavior::sized(2 << 20)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let d = dl(cfg());
+    let ok = run(&d, Request::new(srv.file_url(), dir.path()).sha256(srv.sha256())).await;
+    ok.path();
+
+    let dir2 = tempfile::tempdir().unwrap();
+    let bad = run(
+        &d,
+        Request::new(srv.file_url(), dir2.path()).sha256("00".repeat(32)),
+    )
+    .await;
+    assert!(
+        matches!(bad.result, Err(Error::ChecksumMismatch { .. })),
+        "{:?}",
+        bad.result
+    );
+    assert!(list(dir2.path()).is_empty(), "{:?}", list(dir2.path()));
+
+    let invalid = run(&d, Request::new(srv.file_url(), dir2.path()).sha256("xyz")).await;
+    assert!(matches!(invalid.result, Err(Error::InvalidChecksum(_))));
+}
+
+#[tokio::test]
+async fn expired_link_is_refreshed() {
+    let srv = Arc::new(
+        TestServer::start(Behavior {
+            token: Some("a".into()),
+            ..uneven(8 << 20)
+        })
+        .await,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let base = srv.file_url();
+    let hook_url = format!("{base}?token=b");
+    let hook: idm_core::RefreshHook = Arc::new(move || {
+        let u = hook_url.clone();
+        Box::pin(async move { Some(u) })
+    });
+    let s2 = srv.clone();
+    let mut rotated = false;
+    let c = Config {
+        min_segment_size: 256 << 10,
+        ..cfg()
+    };
+    let req = Request::new(format!("{base}?token=a"), dir.path())
+        .connections(4)
+        .refresh_url(hook);
+    let out = run_with(&dl(c), req, move |ev, _| {
+        if let Event::Progress(p) = ev
+            && !rotated
+            && p.downloaded > (1 << 20)
+        {
+            rotated = true;
+            // Streams already open keep going; new requests need token b.
+            s2.update(|b| b.token = Some("b".into()));
+        }
+    })
+    .await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    assert_eq!(out.count(|e| matches!(e, Event::UrlRefreshed)), 1);
+}
+
+#[tokio::test]
+async fn expired_link_without_hook_fails_clearly() {
+    let srv = TestServer::start(Behavior {
+        token: Some("a".into()),
+        ..Behavior::sized(1000)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(
+        &dl(cfg()),
+        Request::new(format!("{}?token=old", srv.file_url()), dir.path()),
+    )
+    .await;
+    assert!(
+        matches!(out.result, Err(Error::LinkExpired(403))),
+        "{:?}",
+        out.result
+    );
+}
+
+#[tokio::test]
+async fn redirect_chain_is_followed() {
+    let srv = TestServer::start(Behavior::sized(1 << 20)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(&dl(cfg()), Request::new(srv.url("/redirect/5"), dir.path())).await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    // The name comes from the final URL.
+    assert_eq!(list(dir.path()), vec!["file"]);
+}
+
+#[tokio::test]
+async fn redirect_cap() {
+    let srv = TestServer::start(Behavior::sized(1000)).await;
+    let dir = tempfile::tempdir().unwrap();
+    // /redirect/N takes N + 1 hops to reach /file.
+    let out = run(&dl(cfg()), Request::new(srv.url("/redirect/9"), dir.path())).await;
+    assert!(out.result.is_ok(), "10 redirects are allowed: {:?}", out.result);
+    let out = run(&dl(cfg()), Request::new(srv.url("/redirect/10"), dir.path())).await;
+    assert!(
+        matches!(out.result, Err(Error::TooManyRedirects(10))),
+        "{:?}",
+        out.result
+    );
+}
+
+#[tokio::test]
+async fn existing_file_is_not_overwritten() {
+    let srv = TestServer::start(Behavior::sized(1000)).await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("file"), b"mine").unwrap();
+    let out = run(&dl(cfg()), Request::new(srv.file_url(), dir.path())).await;
+    assert_eq!(out.path().file_name().unwrap(), "file (1)");
+    assert_eq!(std::fs::read(dir.path().join("file")).unwrap(), b"mine");
+}
+
+#[tokio::test]
+async fn max_file_size_is_enforced() {
+    let srv = TestServer::start(Behavior::sized(5 << 20)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let c = Config {
+        max_file_size: Some(1 << 20),
+        ..cfg()
+    };
+    let out = run(&dl(c.clone()), Request::new(srv.file_url(), dir.path())).await;
+    assert!(
+        matches!(out.result, Err(Error::FileTooLarge { .. })),
+        "{:?}",
+        out.result
+    );
+
+    // Unknown size: enforced while streaming.
+    srv.update(|b| {
+        b.ranges = RangeMode::None;
+        b.chunked = true;
+    });
+    let out = run(&dl(c), Request::new(srv.file_url(), dir.path())).await;
+    assert!(
+        matches!(out.result, Err(Error::FileTooLarge { .. })),
+        "{:?}",
+        out.result
+    );
+    assert!(list(dir.path()).is_empty());
+}
+
+#[tokio::test]
+async fn per_host_connection_limit() {
+    let srv = TestServer::start(Behavior {
+        throttle: Some(4 << 20),
+        ..Behavior::sized(16 << 20)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let c = Config {
+        per_host_connections: 3,
+        ..cfg()
+    };
+    let out = run(&dl(c), Request::new(srv.file_url(), dir.path()).connections(8)).await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    assert!(srv.stats().max_active.load(Ordering::SeqCst) <= 3);
+}
+
+#[tokio::test]
+async fn sequential_mode_fetches_front_to_back() {
+    let srv = TestServer::start(Behavior::sized(12 << 20)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(
+        &dl(cfg()),
+        Request::new(srv.file_url(), dir.path())
+            .connections(3)
+            .sequential(true),
+    )
+    .await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    let done: Vec<u64> = out
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::SegmentDone { start, .. } => Some(*start),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(done.len(), 12);
+    // With 3 workers on 1 MiB chunks, no chunk finishes far ahead of the front.
+    for (i, start) in done.iter().enumerate() {
+        assert!(*start <= (i as u64 + 3) << 20, "chunk at {start} finished {i}th");
+    }
+}
+
+#[tokio::test]
+async fn rate_limit_is_respected() {
+    let srv = TestServer::start(Behavior::sized(2 << 20)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let start = Instant::now();
+    let rate = NonZeroU32::new(1 << 20).unwrap();
+    let out = run(
+        &dl(cfg()),
+        Request::new(srv.file_url(), dir.path()).rate_limit(rate),
+    )
+    .await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    // 2 MiB at 1 MiB/s with a one-second burst: at least ~1 s.
+    let t = start.elapsed();
+    assert!(t >= Duration::from_millis(900), "{t:?}");
+}
+
+#[tokio::test]
+async fn adaptive_adds_connections_when_it_helps() {
+    let srv = TestServer::start(Behavior {
+        throttle: Some(1 << 20),
+        ..Behavior::sized(24 << 20)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let c = Config {
+        adaptive: true,
+        adapt_interval: Duration::from_millis(400),
+        connections: 2,
+        ..cfg()
+    };
+    let out = run(&dl(c), Request::new(srv.file_url(), dir.path())).await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    let max_target = out
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::ConnectionsChanged { target } => Some(*target),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(2);
+    assert!(
+        max_target >= 4,
+        "{:#?}",
+        out.events
+            .iter()
+            .filter(|e| matches!(e, Event::ConnectionsChanged { .. }))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn adaptive_backs_off_on_429() {
+    // Request 0 is the probe; the four initial segment requests get 429.
+    let srv = TestServer::start(Behavior {
+        too_many: 1..5,
+        retry_after_secs: 0,
+        throttle: Some(2 << 20),
+        ..Behavior::sized(16 << 20)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let c = Config {
+        adaptive: true,
+        adapt_interval: Duration::from_millis(300),
+        connections: 4,
+        ..cfg()
+    };
+    let out = run(&dl(c), Request::new(srv.file_url(), dir.path())).await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    let first_change = out.events.iter().find_map(|e| match e {
+        Event::ConnectionsChanged { target } => Some(*target),
+        _ => None,
+    });
+    assert_eq!(first_change, Some(3), "429 should remove a connection first");
+}
+
+/// Uneven per-connection speeds: one slow connection decides the finish time
+/// for a fixed split, but not with work stealing.
+#[tokio::test]
+async fn work_stealing_beats_fixed_split() {
+    async fn timed(steal: bool) -> Duration {
+        let srv = TestServer::start(Behavior {
+            uneven: vec![8 << 20, 8 << 20, 8 << 20, 512 << 10],
+            ..Behavior::sized(8 << 20)
+        })
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let c = Config {
+            work_stealing: steal,
+            min_segment_size: 256 << 10,
+            ..cfg()
+        };
+        let start = Instant::now();
+        let out = run(&dl(c), Request::new(srv.file_url(), dir.path()).connections(4)).await;
+        assert_eq!(sha_file(out.path()), srv.sha256());
+        start.elapsed()
+    }
+    let fixed = timed(false).await;
+    let stealing = timed(true).await;
+    // Fixed: the 2 MiB slow segment takes ~4 s. Stealing: well under half.
+    assert!(fixed >= Duration::from_millis(3500), "fixed {fixed:?}");
+    assert!(stealing * 2 < fixed, "stealing {stealing:?} vs fixed {fixed:?}");
+}
+
+#[tokio::test]
+async fn slow_connection_is_replaced() {
+    // The 4th body response is very slow; after the slow window, the
+    // monitor reconnects it and the new connection is fast.
+    let srv = TestServer::start(Behavior {
+        uneven: vec![
+            1 << 20,
+            1 << 20,
+            1 << 20,
+            32 << 10,
+            1 << 20,
+            1 << 20,
+            1 << 20,
+            1 << 20,
+        ],
+        ..Behavior::sized(8 << 20)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let c = Config {
+        work_stealing: false,
+        slow_window: Duration::from_secs(1),
+        ..cfg()
+    };
+    let start = Instant::now();
+    let out = run(&dl(c), Request::new(srv.file_url(), dir.path()).connections(4)).await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    // Without replacement the slow 2 MiB segment would take ~64 s.
+    assert!(start.elapsed() < Duration::from_secs(8), "{:?}", start.elapsed());
+}
