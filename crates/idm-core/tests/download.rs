@@ -43,7 +43,21 @@ async fn segmented_eight_connections() {
     assert_eq!(sha_file(out.path()), srv.sha256());
     assert!(out.count(|e| matches!(e, Event::Started { segments: 8, .. })) == 1);
     assert!(srv.stats().partial_responses.load(Ordering::SeqCst) >= 9); // probe + 8
-    assert_eq!(out.count(|e| matches!(e, Event::SegmentDone { .. })), 8);
+    // Work stealing may split segments under load, so check coverage rather
+    // than an exact count: finished segments tile the file exactly.
+    let mut done: Vec<(u64, u64)> = out
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::SegmentDone { start, end } => Some((*start, *end)),
+            _ => None,
+        })
+        .collect();
+    done.sort();
+    assert!(done.len() >= 8);
+    assert_eq!(done.first().map(|d| d.0), Some(0));
+    assert!(done.windows(2).all(|w| w[0].1 == w[1].0), "{done:?}");
+    assert_eq!(done.last().map(|d| d.1), Some(32 << 20));
 }
 
 #[tokio::test]
@@ -675,6 +689,67 @@ async fn adaptive_adds_connections_when_it_helps() {
             .filter(|e| matches!(e, Event::ConnectionsChanged { .. }))
             .collect::<Vec<_>>()
     );
+}
+
+#[tokio::test]
+async fn adaptive_growth_stops_at_per_host_limit() {
+    let srv = TestServer::start(Behavior {
+        throttle: Some(1 << 20),
+        ..Behavior::sized(24 << 20)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let c = Config {
+        adaptive: true,
+        adapt_interval: Duration::from_millis(300),
+        connections: 2,
+        per_host_connections: 5,
+        ..cfg()
+    };
+    let out = run(&dl(c), Request::new(srv.file_url(), dir.path())).await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    let targets: Vec<usize> = out
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::ConnectionsChanged { target } => Some(*target),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(targets.iter().max(), Some(&5), "{targets:?}");
+    // 2 -> 3 -> 4 -> 5: growth is multiplicative but clamped to the limit.
+    assert_eq!(&targets[..3], &[3, 4, 5], "{targets:?}");
+}
+
+#[tokio::test]
+async fn adaptive_undoes_growth_that_does_not_help() {
+    // The link is saturated: 4 MiB/s total no matter how many connections.
+    let srv = TestServer::start(Behavior {
+        total_throttle: Some(4 << 20),
+        ..Behavior::sized(16 << 20)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let c = Config {
+        adaptive: true,
+        adapt_interval: Duration::from_millis(300),
+        connections: 4,
+        per_host_connections: 16,
+        ..cfg()
+    };
+    let out = run(&dl(c), Request::new(srv.file_url(), dir.path())).await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    let targets: Vec<usize> = out
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::ConnectionsChanged { target } => Some(*target),
+            _ => None,
+        })
+        .collect();
+    // Tries 6, sees no gain, goes back to 4. Later re-probes add at most one.
+    assert_eq!(&targets[..2], &[6, 4], "{targets:?}");
+    assert!(targets.iter().all(|&t| t <= 6), "{targets:?}");
 }
 
 #[tokio::test]

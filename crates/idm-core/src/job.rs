@@ -539,16 +539,41 @@ impl Speedo {
     }
 }
 
-/// Adds connections while throughput keeps improving, removes them on 429 or
-/// when an addition did not help.
+/// Evaluations to wait after settling before trying one more connection.
+const REPROBE_STEPS: u32 = 5;
+
+/// Steers the connection count by measured throughput.
+///
+/// - Grows by half again (at least +1) per evaluation while each step gains
+///   more than 10%, so a fast link reaches its best count in a few steps.
+/// - A step that gained less is undone, and the controller settles.
+/// - While settled it tries +1 every [`REPROBE_STEPS`] evaluations, since
+///   network conditions change.
+/// - Any 429 removes a connection and pauses growth for a while.
+/// - Never grows past the per-host limit: extra workers would only queue for
+///   a connection permit.
 struct Adaptive {
     last_bytes: u64,
     at: Instant,
-    before: Option<f64>,
-    settled: bool,
+    /// Throughput and target from before the last growth step, until judged.
+    pending: Option<(f64, usize)>,
+    /// Evaluations since settling, or `None` while still ramping up.
+    settled_for: Option<u32>,
+    /// Evaluations left before growth is allowed again after a 429.
+    cooldown: u32,
 }
 
 impl Adaptive {
+    fn new() -> Self {
+        Self {
+            last_bytes: 0,
+            at: Instant::now(),
+            pending: None,
+            settled_for: None,
+            cooldown: 0,
+        }
+    }
+
     fn step(&mut self, ctx: &Ctx, cfg: &Config) {
         let now = Instant::now();
         let bytes = ctx.received.load(Ordering::Relaxed);
@@ -558,44 +583,57 @@ impl Adaptive {
         self.at = now;
         let target = ctx.target.load(Ordering::Relaxed);
         let set = |n: usize| {
-            ctx.target.store(n, Ordering::Relaxed);
-            ctx.emit(Event::ConnectionsChanged { target: n });
-            tracing::debug!(target = n, throughput = tp, "connections changed");
-        };
-        if ctx.saw_429.swap(false, Ordering::Relaxed) {
-            if target > 1 {
-                set(target - 1);
+            if n != target {
+                ctx.target.store(n, Ordering::Relaxed);
+                ctx.emit(Event::ConnectionsChanged { target: n });
+                tracing::debug!(target = n, throughput = tp, "connections changed");
             }
-            self.settled = true;
+        };
+
+        if ctx.saw_429.swap(false, Ordering::Relaxed) {
+            set(target.saturating_sub(1).max(1));
+            self.pending = None;
+            self.settled_for = Some(0);
+            self.cooldown = REPROBE_STEPS * 2;
             return;
         }
-        if self.settled {
-            return;
-        }
-        let can_grow = target < cfg.max_connections
+        self.cooldown = self.cooldown.saturating_sub(1);
+
+        let ceiling = cfg.max_connections.min(cfg.per_host_connections).max(1);
+        let can_grow = target < ceiling
             && ctx
                 .table
                 .lock()
                 .expect("table lock")
                 .has_work(ctx.opts.steal && !ctx.opts.sequential, ctx.opts.min_split);
-        match self.before {
+
+        if let Some((before, prev)) = self.pending.take() {
+            if tp > before * 1.10 {
+                if can_grow {
+                    self.pending = Some((tp, target));
+                    set((target + (target / 2).max(1)).min(ceiling));
+                } else {
+                    self.settled_for = Some(0);
+                }
+            } else {
+                // The last step did not pay off: undo it.
+                set(prev);
+                self.settled_for = Some(0);
+            }
+            return;
+        }
+        match self.settled_for {
             None if can_grow => {
-                self.before = Some(tp);
+                self.pending = Some((tp, target));
+                set((target + (target / 2).max(1)).min(ceiling));
+            }
+            None => self.settled_for = Some(0),
+            Some(n) if n + 1 >= REPROBE_STEPS && self.cooldown == 0 && can_grow => {
+                self.settled_for = Some(0);
+                self.pending = Some((tp, target));
                 set(target + 1);
             }
-            None => {}
-            Some(b) if tp > b * 1.10 => {
-                if can_grow {
-                    self.before = Some(tp);
-                    set(target + 1);
-                } else {
-                    self.settled = true;
-                }
-            }
-            Some(_) => {
-                set(target.saturating_sub(1).max(1));
-                self.settled = true;
-            }
+            Some(n) => self.settled_for = Some(n + 1),
         }
     }
 }
@@ -680,12 +718,7 @@ async fn monitor(ctx: &Arc<Ctx>, cfg: &Config, state: &mut State, sp: &Path, tot
     let mut speedo = Speedo::new(0);
     let mut last_save = Instant::now();
     let mut saved_bytes = start_written;
-    let mut adaptive = Adaptive {
-        last_bytes: 0,
-        at: Instant::now(),
-        before: None,
-        settled: false,
-    };
+    let mut adaptive = Adaptive::new();
     let mut last_adapt = Instant::now();
     let mut last_slow = Instant::now();
     let mut last_median = None;

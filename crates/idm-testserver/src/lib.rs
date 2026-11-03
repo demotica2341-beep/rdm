@@ -46,6 +46,8 @@ pub struct Behavior {
     pub chunked: bool,
     /// Bytes per second per response.
     pub throttle: Option<u64>,
+    /// Bytes per second shared by all responses (a saturated link).
+    pub total_throttle: Option<u64>,
     /// Bytes per second, cycling per response, for uneven connections.
     pub uneven: Vec<u64>,
     /// Drop the connection at a random point in the first N body responses.
@@ -74,6 +76,7 @@ impl Default for Behavior {
             last_modified: true,
             chunked: false,
             throttle: None,
+            total_throttle: None,
             uneven: Vec::new(),
             drop_first: 0,
             stall_first: 0,
@@ -169,6 +172,8 @@ pub struct Stats {
 struct Shared {
     behavior: Mutex<Behavior>,
     stats: Stats,
+    started: tokio::time::Instant,
+    total_sent: std::sync::atomic::AtomicU64,
 }
 
 pub struct TestServer {
@@ -193,6 +198,8 @@ impl TestServer {
         let shared = Arc::new(Shared {
             behavior: Mutex::new(b),
             stats: Stats::default(),
+            started: tokio::time::Instant::now(),
+            total_sent: std::sync::atomic::AtomicU64::new(0),
         });
         let app = Router::new()
             .route("/file", get(file))
@@ -394,38 +401,48 @@ async fn file(
     sh.stats.max_active.fetch_max(now, Ordering::SeqCst);
     let guard = ActiveGuard(sh.clone());
     let seed = b.seed();
+    let total_throttle = b.total_throttle.filter(|&t| t > 0);
+    let link = sh.clone();
 
     let stream = futures::stream::unfold(
         (start, 0u64, tokio::time::Instant::now(), guard),
-        move |(pos, sent, t0, guard)| async move {
-            if sent >= len {
-                return None;
+        move |(pos, sent, t0, guard)| {
+            let link = link.clone();
+            async move {
+                if sent >= len {
+                    return None;
+                }
+                if let Some(at) = stall_at
+                    && sent >= at
+                {
+                    futures::future::pending::<()>().await;
+                }
+                if let Some(at) = drop_at
+                    && sent >= at
+                {
+                    let e: Result<Bytes, std::io::Error> = Err(std::io::Error::other("dropped"));
+                    return Some((e, (pos, len, t0, guard)));
+                }
+                let mut n = (len - sent).min(16 * 1024);
+                if let Some(at) = stall_at.filter(|&a| a > sent) {
+                    n = n.min(at - sent);
+                }
+                if let Some(at) = drop_at.filter(|&a| a > sent) {
+                    n = n.min(at - sent);
+                }
+                let mut buf = vec![0u8; n as usize];
+                fill(seed, pos, &mut buf);
+                if let Some(bps) = speed.filter(|&s| s > 0) {
+                    let due = t0 + Duration::from_secs_f64((sent + n) as f64 / bps as f64);
+                    tokio::time::sleep_until(due).await;
+                }
+                if let Some(bps) = total_throttle {
+                    let total = link.total_sent.fetch_add(n, Ordering::SeqCst) + n;
+                    let due = link.started + Duration::from_secs_f64(total as f64 / bps as f64);
+                    tokio::time::sleep_until(due).await;
+                }
+                Some((Ok(Bytes::from(buf)), (pos + n, sent + n, t0, guard)))
             }
-            if let Some(at) = stall_at
-                && sent >= at
-            {
-                futures::future::pending::<()>().await;
-            }
-            if let Some(at) = drop_at
-                && sent >= at
-            {
-                let e: Result<Bytes, std::io::Error> = Err(std::io::Error::other("dropped"));
-                return Some((e, (pos, len, t0, guard)));
-            }
-            let mut n = (len - sent).min(16 * 1024);
-            if let Some(at) = stall_at.filter(|&a| a > sent) {
-                n = n.min(at - sent);
-            }
-            if let Some(at) = drop_at.filter(|&a| a > sent) {
-                n = n.min(at - sent);
-            }
-            let mut buf = vec![0u8; n as usize];
-            fill(seed, pos, &mut buf);
-            if let Some(bps) = speed.filter(|&s| s > 0) {
-                let due = t0 + Duration::from_secs_f64((sent + n) as f64 / bps as f64);
-                tokio::time::sleep_until(due).await;
-            }
-            Some((Ok(Bytes::from(buf)), (pos + n, sent + n, t0, guard)))
         },
     );
     builder.body(Body::from_stream(stream)).unwrap()

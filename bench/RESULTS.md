@@ -47,7 +47,22 @@ IDM_CRASH_ITERS=100 cargo test -p idm-cli --test crash -- --nocapture
 - Splitting only pays off when each connection is limited (per-connection
   throttling, long-distance TCP). On unthrottled loopback, one connection
   is fastest. More connections there only add CPU and random-offset writes.
-- The adaptive controller adds one connection per 2 s evaluation, so on
-  a 50 s transfer it ends up behind a fixed `-c 8`. It is also capped by the
-  default per-host limit of 8. A faster ramp (for example doubling while
-  throughput scales) is the obvious next tuning step.
+- The table above was recorded with the first adaptive controller, which
+  added one connection per 2 s evaluation. The current controller grows by
+  half again per step (4 to 6 to 8, clamped to the per-host limit), undoes
+  steps that gain under 10%, and re-probes later. Re-measured in the same
+  throttled scenario on 2026-11-03: adaptive **8.0 s** (was 9.1 s), fixed
+  `-c 8` 6.5 s. The remaining gap is the ramp itself: 2 s at 4
+  connections, then 2 s at 6.
+
+## Real HTTPS downloads (2026-11-03)
+
+Default `PublicOnly` policy, `--sha256` verified against the published checksum:
+
+- `static.rust-lang.org` rustup-init.exe (12.1 MiB, CloudFront): ok, 3.4 s
+- GitHub release asset (2.0 MiB, redirect to a signed
+  `release-assets.githubusercontent.com` URL; the token was redacted in
+  logs): ok, 1.1 s
+- `rust-std-1.99.1-x86_64-unknown-linux-gnu.tar.xz` (30.1 MiB): killed at
+  13.2 MiB received with 10.2 MiB saved. The resume reported
+  "Resuming from 10.2 MiB" and the SHA-256 matches.
