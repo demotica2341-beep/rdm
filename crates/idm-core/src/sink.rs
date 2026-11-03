@@ -143,10 +143,10 @@ fn write_all_at(f: &File, mut offset: u64, mut data: &[u8]) -> io::Result<()> {
 /// Makes a rename durable on Unix by syncing the directory. No-op elsewhere.
 pub(crate) fn sync_dir(dir: Option<&Path>) {
     #[cfg(unix)]
-    if let Some(d) = dir {
-        if let Ok(f) = File::open(d) {
-            let _ = f.sync_all();
-        }
+    if let Some(d) = dir
+        && let Ok(f) = File::open(d)
+    {
+        let _ = f.sync_all();
     }
     #[cfg(not(unix))]
     let _ = dir;
