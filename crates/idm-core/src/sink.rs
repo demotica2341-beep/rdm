@@ -47,6 +47,9 @@ impl LocalFile {
             .create(true)
             .truncate(truncate)
             .open(&part)?;
+        if truncate {
+            set_sparse(&file);
+        }
         Ok(Self {
             file: RwLock::new(Some(file)),
             part,
@@ -139,6 +142,38 @@ fn write_all_at(f: &File, mut offset: u64, mut data: &[u8]) -> io::Result<()> {
     }
     Ok(())
 }
+
+/// Marks a new file sparse on Windows, so pre-allocating it costs nothing
+/// and a write far into the file does not first zero-fill everything before
+/// it. Best effort: some file systems (FAT32, exFAT) do not support it.
+/// Unix file systems create holes on `set_len` without being asked.
+#[cfg(windows)]
+fn set_sparse(file: &File) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    use windows_sys::Win32::System::Ioctl::FSCTL_SET_SPARSE;
+    let mut returned = 0u32;
+    // SAFETY: the handle is valid for the life of `file`; no buffers are
+    // passed, and the call is synchronous (no OVERLAPPED).
+    let ok = unsafe {
+        DeviceIoControl(
+            file.as_raw_handle(),
+            FSCTL_SET_SPARSE,
+            std::ptr::null(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        tracing::debug!(error = %io::Error::last_os_error(), "could not mark file sparse");
+    }
+}
+
+#[cfg(not(windows))]
+fn set_sparse(_file: &File) {}
 
 /// Makes a rename durable on Unix by syncing the directory. No-op elsewhere.
 pub(crate) fn sync_dir(dir: Option<&Path>) {
@@ -362,6 +397,19 @@ mod tests {
         assert_eq!(sink.commit().unwrap(), final_path);
         assert_eq!(std::fs::read(&final_path).unwrap(), b"helloworld");
         assert!(!part_path(&final_path).exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn new_part_files_are_sparse() {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_SPARSE_FILE: u32 = 0x200;
+        let dir = tempfile::tempdir().unwrap();
+        let sink = LocalFile::open(&dir.path().join("big.bin"), true).unwrap();
+        sink.set_len(1 << 30).unwrap();
+        let attrs = std::fs::metadata(sink.part_path()).unwrap().file_attributes();
+        assert_ne!(attrs & FILE_ATTRIBUTE_SPARSE_FILE, 0, "attributes {attrs:#x}");
+        sink.discard().unwrap();
     }
 
     /// Hostile-looking input: separators, dots, Windows-forbidden and control
