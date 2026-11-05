@@ -1,7 +1,7 @@
-# Benchmarks idm against curl (and aria2c, if installed) on the local mock
+# Benchmarks rdm against curl (and aria2c, if installed) on the local mock
 # server. Records wall time, CPU time, and peak memory of each client.
 #
-#   cargo build --release -p idm-cli -p idm-testserver
+#   cargo build --release -p rdm-cli -p rdm-testserver
 #   powershell -ExecutionPolicy Bypass -File bench\bench.ps1
 #
 # Results are printed as a Markdown table.
@@ -12,18 +12,18 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$idm = Join-Path $Bin "idm.exe"
-$server = Join-Path $Bin "idm-testserver.exe"
+$rdm = Join-Path $Bin "rdm.exe"
+$server = Join-Path $Bin "rdm-testserver.exe"
 $curl = (Get-Command curl.exe -ErrorAction SilentlyContinue).Source
 $aria = (Get-Command aria2c.exe -ErrorAction SilentlyContinue).Source
-$work = Join-Path $env:TEMP "idm-bench"
+$work = Join-Path $env:TEMP "rdm-bench"
 
 function Measure-Client([string]$exe, [string[]]$argv) {
     if (Test-Path $work) { Remove-Item -Recurse -Force $work }
     New-Item -ItemType Directory -Force $work | Out-Null
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $p = Start-Process -FilePath $exe -ArgumentList $argv -WorkingDirectory $work -PassThru -NoNewWindow `
-        -RedirectStandardOutput (Join-Path $env:TEMP "idm-bench.out") -RedirectStandardError (Join-Path $env:TEMP "idm-bench.err")
+        -RedirectStandardOutput (Join-Path $env:TEMP "rdm-bench.out") -RedirectStandardError (Join-Path $env:TEMP "rdm-bench.err")
     # Touch the handle now, or ExitCode stays empty after exit (a .NET quirk).
     $null = $p.Handle
     $peak = 0
@@ -38,7 +38,7 @@ function Measure-Client([string]$exe, [string[]]$argv) {
     }
     $p.WaitForExit()
     $sw.Stop()
-    if ($p.ExitCode -ne 0) { throw "$exe exited with $($p.ExitCode): $(Get-Content (Join-Path $env:TEMP 'idm-bench.err') -Raw)" }
+    if ($p.ExitCode -ne 0) { throw "$exe exited with $($p.ExitCode): $(Get-Content (Join-Path $env:TEMP 'rdm-bench.err') -Raw)" }
     $file = Get-ChildItem $work -File | Select-Object -First 1
     $hash = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLower()
     [pscustomobject]@{ Seconds = $sw.Elapsed.TotalSeconds; CpuSeconds = $cpu.TotalSeconds; PeakMiB = $peak / 1MB; Sha = $hash; Bytes = $file.Length }
@@ -46,21 +46,21 @@ function Measure-Client([string]$exe, [string[]]$argv) {
 
 function Run-Scenario([string]$name, [string[]]$serverArgs) {
     $srv = Start-Process -FilePath $server -ArgumentList (@("--port", "$Port") + $serverArgs) -PassThru -NoNewWindow `
-        -RedirectStandardOutput (Join-Path $env:TEMP "idm-srv.out")
+        -RedirectStandardOutput (Join-Path $env:TEMP "rdm-srv.out")
     # The server hashes the whole file before it prints its ready line.
     $expected = $null
     for ($i = 0; $i -lt 600 -and -not $expected; $i++) {
         Start-Sleep -Milliseconds 100
-        $out = Get-Content (Join-Path $env:TEMP "idm-srv.out") -Raw -ErrorAction SilentlyContinue
+        $out = Get-Content (Join-Path $env:TEMP "rdm-srv.out") -Raw -ErrorAction SilentlyContinue
         if ($out -and $out -match "sha256=([0-9a-f]{64})") { $expected = $Matches[1] }
     }
     if (-not $expected) { Stop-Process -Id $srv.Id -Force; throw "server did not start" }
     $url = "http://127.0.0.1:$Port/file"
     $clients = [ordered]@{
         "curl"                      = @($curl, @("-s", "-o", "file", $url))
-        "idm -c 1 --no-adaptive"    = @($idm, @($url, "-o", ".", "-q", "--allow-private", "-c", "1", "--no-adaptive"))
-        "idm -c 8 --no-adaptive"    = @($idm, @($url, "-o", ".", "-q", "--allow-private", "-c", "8", "--no-adaptive"))
-        "idm (adaptive, 4 to 16)"   = @($idm, @($url, "-o", ".", "-q", "--allow-private"))
+        "rdm -c 1 --no-adaptive"    = @($rdm, @($url, "-o", ".", "-q", "--allow-private", "-c", "1", "--no-adaptive"))
+        "rdm -c 8 --no-adaptive"    = @($rdm, @($url, "-o", ".", "-q", "--allow-private", "-c", "8", "--no-adaptive"))
+        "rdm (adaptive, 4 to 16)"   = @($rdm, @($url, "-o", ".", "-q", "--allow-private"))
     }
     if ($aria) { $clients["aria2c -x16 -s16"] = @($aria, @("-q", "-x16", "-s16", "-o", "file", $url)) }
     try {

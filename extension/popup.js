@@ -92,7 +92,7 @@ async function render() {
     hint.hidden = false;
     hint.replaceChildren(
       "Downloads stay in the browser until the engine is installed. Run ",
-      el("code", null, "idm-host install"),
+      el("code", null, "rdm-host install"),
       " once, then ",
     );
     const retry = el("a", null, "retry");

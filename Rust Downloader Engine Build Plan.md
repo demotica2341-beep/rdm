@@ -25,9 +25,9 @@ Torrents, FTP/SFTP, HTTP/3, Google Drive sink, site extractors, plugin system, a
 The engine is a library with no UI and no HTTP server inside it. It takes a job, does the work, and reports progress through events.
 
 ```
-idm/
+rdm/
 ├── crates/
-│   ├── idm-core/        # this plan
+│   ├── rdm-core/        # this plan
 │   │   └── src/
 │   │       ├── lib.rs        # public API: Downloader, Job, Event
 │   │       ├── probe.rs      # HEAD/range probe: size, validators, range support, filename
@@ -38,9 +38,9 @@ idm/
 │   │       ├── net.rs        # client builder, DNS policy (SSRF), redirects
 │   │       ├── sink.rs       # Sink trait + LocalFile sink
 │   │       └── event.rs      # progress and lifecycle events
-│   ├── idm-cli/
-│   ├── idm-server/
-│   └── idm-proto/
+│   ├── rdm-cli/
+│   ├── rdm-server/
+│   └── rdm-proto/
 ```
 
 **How one download flows**
@@ -88,7 +88,7 @@ Split the file into byte ranges and fetch them at the same time. This is where m
 
 A download must survive `kill -9`, a power cut, or a reboot, and never produce a file that mixes two versions of the source.
 
-- **State file** next to the `.part` file (`name.part.idm`, JSON to start, SQLite later in the server). It stores: original URL, final URL, `ETag`, `Last-Modified`, total size, and a table of segments with start, end, and bytes completed.
+- **State file** next to the `.part` file (`name.part.rdm`, JSON to start, SQLite later in the server). It stores: original URL, final URL, `ETag`, `Last-Modified`, total size, and a table of segments with start, end, and bytes completed.
 - **Atomic saves:** write to a temp file, then rename over the old state file, so a crash never leaves it half-written.
 - **Save cadence:** every \~1 second or every few MiB, whichever comes first. Only count bytes as done after they were written to the file.
 - **Validate on resume:** send `If-Range` with the saved `ETag` (or `Last-Modified`). If the server answers `200` instead of `206`, or the size changed, the file changed: restart from zero and emit an event saying so.
@@ -193,7 +193,7 @@ Do them in order and commit after each. M5 can overlap with M4, but do not leave
 
 **Prompts for Claude Code, one per slice**
 
-1. "Create the `idm-core` crate with the module layout in this plan. Only stubs and types, no logic. Make it compile."
+1. "Create the `rdm-core` crate with the module layout in this plan. Only stubs and types, no logic. Make it compile."
 2. "Implement `probe.rs` and a single-connection download to a `.part` file with progress events. Add a test against a local mock server."
 3. "Implement `plan.rs` as pure logic with `proptest` tests that segments cover the range exactly and never overlap."
 4. "Implement segmented download with pre-allocation and positional writes. Verify every `206` response and `Content-Range`."

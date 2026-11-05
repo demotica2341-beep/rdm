@@ -1,16 +1,16 @@
-# idm
+# rdm
 
 A segmented, resumable HTTP(S) download engine in Rust.
 
 | Crate | What it is |
 | --- | --- |
-| `crates/idm-core` | The engine. A library with no UI. It takes a `Request` and reports through `Event`s. |
-| `crates/idm-cli` | `idm`, a command-line front end. |
-| `crates/idm-host` | `idm-host`, a browser Native Messaging host. |
-| `extension/` | A Chrome/Edge extension that hands browser downloads to `idm-host`. |
-| `crates/idm-testserver` | A scriptable mock server (library + binary) for tests and benchmarks. |
+| `crates/rdm-core` | The engine. A library with no UI. It takes a `Request` and reports through `Event`s. |
+| `crates/rdm-cli` | `rdm`, a command-line front end. |
+| `crates/rdm-host` | `rdm-host`, a browser Native Messaging host. |
+| `extension/` | A Chrome/Edge extension that hands browser downloads to `rdm-host`. |
+| `crates/rdm-testserver` | A scriptable mock server (library + binary) for tests and benchmarks. |
 
-`idm-server` and `idm-proto` from the plan are not started yet.
+`rdm-server` and `rdm-proto` from the plan are not started yet.
 
 ## Documentation
 
@@ -18,25 +18,25 @@ The [`docs`](docs) folder has the user documentation:
 
 - [Getting started](docs/getting-started.md): build, first download, pause
   and resume, troubleshooting.
-- [Command reference](docs/commands.md): every option of `idm`, `idm-host`
-  and `idm-testserver`, plus exit codes.
+- [Command reference](docs/commands.md): every option of `rdm`, `rdm-host`
+  and `rdm-testserver`, plus exit codes.
 - [Examples](docs/examples.md): ready-to-copy download commands.
-- [User guide (PDF)](docs/idm-user-guide.pdf): all of the above as a
+- [User guide (PDF)](docs/rdm-user-guide.pdf): all of the above as a
   printable document.
 
 ## Use the CLI
 
 ```text
 cargo build --release
-target/release/idm https://example.com/big.iso -o downloads
-target/release/idm https://example.com/big.iso -o "D:\My Games\big.iso"
-target/release/idm URL --sha256 <hex> -c 8 --limit 5M
+target/release/rdm https://example.com/big.iso -o downloads
+target/release/rdm https://example.com/big.iso -o "D:\My Games\big.iso"
+target/release/rdm URL --sha256 <hex> -c 8 --limit 5M
 ```
 
 `-o` (also `--output`, `--dir`, `--path`, `-d`) takes a folder, or a full file
 path. A path counts as a file when it already exists as a file, or when it
 doesn't exist yet and ends in an extension such as `.iso` or `.rar`. An
-existing file is never overwritten; idm saves `name (1).ext` next to it.
+existing file is never overwritten; rdm saves `name (1).ext` next to it.
 Folders are created as needed. To force a folder whose name contains a dot,
 end it with `\`.
 
@@ -53,24 +53,24 @@ download too.
    keys (`HKCU`, no admin rights needed):
    ```text
    cargo build --release
-   target\release\idm-host.exe install
+   target\release\rdm-host.exe install
    ```
-   Run it again if you move the `.exe`. `idm-host uninstall` removes the
+   Run it again if you move the `.exe`. `rdm-host uninstall` removes the
    registration.
 2. Open `chrome://extensions` (or `edge://extensions`), turn on **Developer
    mode**, click **Load unpacked**, and pick the `extension` folder. The ID
    shown should be `pknafknpfgklbjopbclhcoadpjdkpngi`. The key in the
    manifest fixes it, and the host only accepts that ID. To allow a different
-   ID, use `idm-host install --extension-id <ID>`.
-3. Click the idm toolbar icon. It should show the engine version and the
+   ID, use `rdm-host install --extension-id <ID>`.
+3. Click the rdm toolbar icon. It should show the engine version and the
    download folder.
 
-Downloads now go to idm, and the popup shows progress with pause, resume and
-cancel. Right-click a link and choose **Download with idm** to send one
+Downloads now go to rdm, and the popup shows progress with pause, resume and
+cancel. Right-click a link and choose **Download with rdm** to send one
 directly. Untick *Take over browser downloads* to switch capture off. If the
 host isn't running, downloads stay in the browser.
 
-Settings live in `%APPDATA%\idm\host.json` (`~/.config/idm/host.json` on
+Settings live in `%APPDATA%\rdm\host.json` (`~/.config/rdm/host.json` on
 Linux):
 
 ```json
@@ -101,7 +101,7 @@ Safety rules for browser hand-offs (a web page can start a download):
 ## Use the library
 
 ```rust
-use idm_core::{Config, Downloader, Event, Request};
+use rdm_core::{Config, Downloader, Event, Request};
 
 let dl = Downloader::new(Config::default())?;
 let mut job = dl.start(Request::new(url, "downloads").sha256(hex));
@@ -123,7 +123,7 @@ headers such as cookies. See the safety rules above.
    4 segments of at least 1 MiB.
 3. **Pre-allocate** `name.part`. Each worker writes only its own byte range
    with positional writes on a blocking thread. There is no merge step.
-4. **Save** `name.part.idm` atomically (temp file + rename) every ~1 s or
+4. **Save** `name.part.rdm` atomically (temp file + rename) every ~1 s or
    4 MiB, after `fsync` of the data it describes.
 5. **Verify** size and optional SHA-256, rename `.part` to the final name,
    delete the state.
@@ -158,8 +158,8 @@ Security:
 
 ```text
 cargo test --workspace                       # ~130 tests, ~60 s
-IDM_CRASH_ITERS=100 cargo test -p idm-cli --test crash -- --nocapture
-cargo test --release -p idm-core --test perf -- --ignored --nocapture --test-threads=1
+RDM_CRASH_ITERS=100 cargo test -p rdm-cli --test crash -- --nocapture
+cargo test --release -p rdm-core --test perf -- --ignored --nocapture --test-threads=1
 ```
 
 See [bench/RESULTS.md](bench/RESULTS.md) for recorded numbers.

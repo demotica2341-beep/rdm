@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "idm",
+  "name": "rdm",
   "version": "0.1.0",
-  "description": "Hands browser downloads to the idm download engine for fast, resumable, segmented transfers.",
+  "description": "Hands browser downloads to the rdm download engine for fast, resumable, segmented transfers.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAm7ZljVNMfaQaTDpVAyVwlPK2VZLkoDS4kcVje0iUkjislWwah8D2IQUfX9SQWh41Bl/RQmazp1lvlkCZWsti8ZzpQ79LZyWGKVmDgz+Mg9mLiW5AcT94PJiegIY9s9GUnRt7KJN1SpzZnMDUpR/ozEBMvEu6h0RrjCf99vNtjhXEUIGFM8EGpoTLL6087j4ffpSULe2Xw4Fqwq3K4QC7ckWeNBlU5cXcalmaCnfNR8H+r6OoIXvxkCQYM9v4JtqvRInQte1g7MpLIciMEficOPtBRcMZbCkRwZMvEfLZlnzw4n911wCHuAEErRXb4XuhDCQl4OCrT5CyTBnLIBnH4wIDAQAB",
   "minimum_chrome_version": "116",
   "permissions": ["downloads", "nativeMessaging", "contextMenus", "storage", "cookies"],
@@ -12,7 +12,7 @@
     "type": "module"
   },
   "action": {
-    "default_title": "idm",
+    "default_title": "rdm",
     "default_popup": "popup.html"
   }
 }

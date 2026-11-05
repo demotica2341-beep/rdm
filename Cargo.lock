@@ -931,82 +931,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "idm-cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "hex",
- "idm-core",
- "idm-testserver",
- "sha2",
- "tempfile",
- "terminal_size",
- "tokio",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "idm-core"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "fs4",
- "futures",
- "governor",
- "hex",
- "httpdate",
- "idm-testserver",
- "percent-encoding",
- "proptest",
- "rand 0.9.5",
- "reqwest",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror",
- "tokio",
- "tokio-util",
- "tracing",
- "url",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "idm-host"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "dirs",
- "hex",
- "idm-core",
- "idm-testserver",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "tokio",
- "tokio-util",
- "tracing",
- "tracing-subscriber",
- "winreg",
-]
-
-[[package]]
-name = "idm-testserver"
-version = "0.1.0"
-dependencies = [
- "axum",
- "bytes",
- "futures",
- "hex",
- "httpdate",
- "sha2",
- "tokio",
-]
-
-[[package]]
 name = "idna"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1538,6 +1462,82 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "498cd0dc59d73224351ee52a95fee0f1a617a2eae0e7d9d720cc622c73a54186"
 dependencies = [
  "bitflags",
+]
+
+[[package]]
+name = "rdm-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "hex",
+ "rdm-core",
+ "rdm-testserver",
+ "sha2",
+ "tempfile",
+ "terminal_size",
+ "tokio",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "rdm-core"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "fs4",
+ "futures",
+ "governor",
+ "hex",
+ "httpdate",
+ "percent-encoding",
+ "proptest",
+ "rand 0.9.5",
+ "rdm-testserver",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "url",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rdm-host"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dirs",
+ "hex",
+ "rdm-core",
+ "rdm-testserver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "winreg",
+]
+
+[[package]]
+name = "rdm-testserver"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "futures",
+ "hex",
+ "httpdate",
+ "sha2",
+ "tokio",
 ]
 
 [[package]]

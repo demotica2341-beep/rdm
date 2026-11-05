@@ -4,20 +4,20 @@ Recorded 2026-11-03 on Windows 11 Pro (x86_64), Rust 1.99.1, release build,
 loopback to the bundled mock server.
 
 ```text
-cargo build --release -p idm-cli -p idm-testserver
+cargo build --release -p rdm-cli -p rdm-testserver
 powershell -ExecutionPolicy Bypass -File bench\bench.ps1
 ```
 
 | Scenario | Client | Time (s) | MiB/s | CPU (s) | Peak memory (MiB) | SHA-256 |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
 | 256 MiB, 5 MiB/s per connection | curl | 51.27 | 5.0 | 0.47 | 8.4 | ok |
-| 256 MiB, 5 MiB/s per connection | idm -c 1 --no-adaptive | 51.25 | 5.0 | 0.41 | 8.4 | ok |
-| 256 MiB, 5 MiB/s per connection | idm -c 8 --no-adaptive | 6.50 | 39.4 | 0.08 | 13.6 | ok |
-| 256 MiB, 5 MiB/s per connection | idm (adaptive, 4 to 16) | 9.10 | 28.1 | 0.47 | 12.8 | ok |
+| 256 MiB, 5 MiB/s per connection | rdm -c 1 --no-adaptive | 51.25 | 5.0 | 0.41 | 8.4 | ok |
+| 256 MiB, 5 MiB/s per connection | rdm -c 8 --no-adaptive | 6.50 | 39.4 | 0.08 | 13.6 | ok |
+| 256 MiB, 5 MiB/s per connection | rdm (adaptive, 4 to 16) | 9.10 | 28.1 | 0.47 | 12.8 | ok |
 | 1 GiB, unthrottled loopback | curl | 1.66 | 618.1 | 1.22 | 8.4 | ok |
-| 1 GiB, unthrottled loopback | idm -c 1 --no-adaptive | 1.13 | 907.6 | 0.66 | 9.5 | ok |
-| 1 GiB, unthrottled loopback | idm -c 8 --no-adaptive | 1.72 | 596.6 | 2.03 | 20.4 | ok |
-| 1 GiB, unthrottled loopback | idm (adaptive, 4 to 16) | 1.40 | 730.4 | 1.28 | 13.9 | ok |
+| 1 GiB, unthrottled loopback | rdm -c 1 --no-adaptive | 1.13 | 907.6 | 0.66 | 9.5 | ok |
+| 1 GiB, unthrottled loopback | rdm -c 8 --no-adaptive | 1.72 | 596.6 | 2.03 | 20.4 | ok |
+| 1 GiB, unthrottled loopback | rdm (adaptive, 4 to 16) | 1.40 | 730.4 | 1.28 | 13.9 | ok |
 
 aria2c was not installed on the benchmark machine, so it has no rows. The
 script adds them automatically when `aria2c` is on `PATH`.
@@ -25,7 +25,7 @@ script adds them automatically when `aria2c` is on `PATH`.
 ## Milestone tests
 
 ```text
-cargo test --release -p idm-core --test perf -- --ignored --nocapture --test-threads=1
+cargo test --release -p rdm-core --test perf -- --ignored --nocapture --test-threads=1
 ```
 
 - 1 GiB, 1 connection: 1.17 s, SHA-256 matches (M1)
@@ -37,7 +37,7 @@ cargo test --release -p idm-core --test perf -- --ignored --nocapture --test-thr
   less than half of that (M6)
 
 ```text
-IDM_CRASH_ITERS=100 cargo test -p idm-cli --test crash -- --nocapture
+RDM_CRASH_ITERS=100 cargo test -p rdm-cli --test crash -- --nocapture
 ```
 
 - 100 kills in 127 s, final resume matches SHA-256 (M3)

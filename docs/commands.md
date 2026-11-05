@@ -1,9 +1,9 @@
 # Command reference
 
-## idm
+## rdm
 
 ```text
-idm [OPTIONS] <URL>
+rdm [OPTIONS] <URL>
 ```
 
 `<URL>` is the http or https address to download. Put it in quotes if it
@@ -26,7 +26,7 @@ contains a dot (`-o "D:\v1.2\"`). With `-n`, `-o` is always a folder.
 | Option | Meaning | Default |
 | --- | --- | --- |
 | `-c <N>`, `--connections` | Connections to start with. | 4 |
-| `--max-connections <N>` | Most connections idm may grow to. | 16 |
+| `--max-connections <N>` | Most connections rdm may grow to. | 16 |
 | `--limit <RATE>` | Speed limit: `500K`, `2M`, `1G` (per second, 1K = 1024 bytes). | none |
 | `--no-adaptive` | Keep the connection count fixed. | off |
 | `--no-steal` | Don't split remaining work between idle connections. | off |
@@ -62,22 +62,22 @@ At most 8 connections go to the same server at once, whatever `-c` says.
 | exit `1` | Failed. The reason is printed after `error:`. |
 
 Progress and messages go to stderr; only the final path goes to stdout, so
-`$path = idm URL -q` captures it.
+`$path = rdm URL -q` captures it.
 
-## idm-host
+## rdm-host
 
-The browser starts `idm-host` itself. You only run it to register it.
+The browser starts `rdm-host` itself. You only run it to register it.
 
 | Command | Meaning |
 | --- | --- |
-| `idm-host install` | Register for Chrome, Edge, Chromium and Brave (current user, no admin needed). Run again after moving the `.exe`. |
-| `idm-host install --extension-id <ID>` | Allow a different extension ID. Repeat the option to allow several. |
-| `idm-host uninstall` | Remove the registration. |
-| `idm-host --help` | Show help and the settings file location. |
-| `idm-host --version` | Show the version. |
+| `rdm-host install` | Register for Chrome, Edge, Chromium and Brave (current user, no admin needed). Run again after moving the `.exe`. |
+| `rdm-host install --extension-id <ID>` | Allow a different extension ID. Repeat the option to allow several. |
+| `rdm-host uninstall` | Remove the registration. |
+| `rdm-host --help` | Show help and the settings file location. |
+| `rdm-host --version` | Show the version. |
 
-Settings file: `%APPDATA%\idm\host.json` (Linux: `~/.config/idm/host.json`).
-Set `IDM_HOST_CONFIG` to use a different file.
+Settings file: `%APPDATA%\rdm\host.json` (Linux: `~/.config/rdm/host.json`).
+Set `RDM_HOST_CONFIG` to use a different file.
 
 | Setting | Meaning | Default |
 | --- | --- | --- |
@@ -88,15 +88,15 @@ Set `IDM_HOST_CONFIG` to use a different file.
 | `rateLimit` | Speed limit in bytes per second, or `null`. | `null` |
 | `allowPrivate` | Allow local-network addresses. | `false` |
 
-Set the environment variable `IDM_LOG=debug` to get host logs on stderr
+Set the environment variable `RDM_LOG=debug` to get host logs on stderr
 (Chrome shows them when started with `--enable-logging`).
 
-## idm-testserver
+## rdm-testserver
 
-A local server for trying idm without the internet.
+A local server for trying rdm without the internet.
 
 ```text
-idm-testserver [--port N] [--size 1G] [--throttle 5M] [--uneven 8M,512K] [--no-ranges]
+rdm-testserver [--port N] [--size 1G] [--throttle 5M] [--uneven 8M,512K] [--no-ranges]
 ```
 
 | Option | Meaning |
@@ -118,5 +118,5 @@ It prints the file URL and its SHA-256. Downloading from it needs
 | `cargo test --workspace` | Run all tests (about 60 s). |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Lint. |
 | `cargo fmt --all` | Format the code. |
-| `$env:IDM_CRASH_ITERS=100; cargo test -p idm-cli --test crash -- --nocapture` | Kill and resume a download 100 times. |
-| `cargo test --release -p idm-core --test perf -- --ignored --nocapture --test-threads=1` | Speed benchmarks. |
+| `$env:RDM_CRASH_ITERS=100; cargo test -p rdm-cli --test crash -- --nocapture` | Kill and resume a download 100 times. |
+| `cargo test --release -p rdm-core --test perf -- --ignored --nocapture --test-threads=1` | Speed benchmarks. |

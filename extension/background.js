@@ -1,12 +1,12 @@
-// idm extension service worker.
+// rdm extension service worker.
 //
-// Keeps one Native Messaging port open to `idm-host`. An open port also keeps
+// Keeps one Native Messaging port open to `rdm-host`. An open port also keeps
 // this service worker alive (Chrome 105+), so progress keeps flowing.
 //
 // Job list lives in chrome.storage.local so the popup can render it and it
 // survives restarts. The host owns the real state; this is a mirror.
 
-const HOST = "com.idm.host";
+const HOST = "com.rdm.host";
 const ACTIVE = new Set(["queued", "downloading", "starting"]);
 
 let port = null;
@@ -32,7 +32,7 @@ function updateJobs(fn) {
     fn(jobs);
     await chrome.storage.local.set({ jobs });
     updateBadge(jobs);
-  }).catch((e) => console.error("idm: storage", e));
+  }).catch((e) => console.error("rdm: storage", e));
   return chain;
 }
 
@@ -139,7 +139,7 @@ function onHostMessage(m) {
       updateJobs((jobs) => delete jobs[id]);
       break;
     case "error":
-      console.warn("idm host:", m.message, id ? `(${id})` : "");
+      console.warn("rdm host:", m.message, id ? `(${id})` : "");
       if (id) {
         updateJobs((jobs) => {
           const j = jobs[id];
@@ -209,7 +209,7 @@ chrome.downloads.onCreated.addListener(async (item) => {
     await chrome.downloads.cancel(item.id);
     await chrome.downloads.erase({ id: item.id });
   } catch (e) {
-    console.warn("idm: could not take over download", e);
+    console.warn("rdm: could not take over download", e);
     return;
   }
   const ok = await handOff({
@@ -228,14 +228,14 @@ chrome.downloads.onCreated.addListener(async (item) => {
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.create({
-    id: "idm-download",
-    title: "Download with idm",
+    id: "rdm-download",
+    title: "Download with rdm",
     contexts: ["link", "video", "audio", "image"],
   });
 });
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
-  if (info.menuItemId !== "idm-download") return;
+  if (info.menuItemId !== "rdm-download") return;
   handOff({
     url: info.linkUrl || info.srcUrl,
     referrer: info.pageUrl || tab?.url,

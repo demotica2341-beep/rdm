@@ -1,0 +1,23 @@
+[package]
+name = "rdm-cli"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.104"
+clap = { version = "4.6.7", features = ["derive"] }
+rdm-core = { version = "0.1.0", path = "../rdm-core" }
+terminal_size = "0.4"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "signal"] }
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[dev-dependencies]
+hex = "0.4.3"
+rdm-testserver = { path = "../rdm-testserver" }
+sha2 = "0.10"
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["full"] }
+
+[[bin]]
+name = "rdm"
+path = "src/main.rs"
