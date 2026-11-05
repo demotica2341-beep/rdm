@@ -12,13 +12,33 @@ A segmented, resumable HTTP(S) download engine in Rust.
 
 `idm-server` and `idm-proto` from the plan are not started yet.
 
+## Documentation
+
+The [`docs`](docs) folder has the user documentation:
+
+- [Getting started](docs/getting-started.md): build, first download, pause
+  and resume, troubleshooting.
+- [Command reference](docs/commands.md): every option of `idm`, `idm-host`
+  and `idm-testserver`, plus exit codes.
+- [Examples](docs/examples.md): ready-to-copy download commands.
+- [User guide (PDF)](docs/idm-user-guide.pdf): all of the above as a
+  printable document.
+
 ## Use the CLI
 
 ```text
 cargo build --release
 target/release/idm https://example.com/big.iso -o downloads
+target/release/idm https://example.com/big.iso -o "D:\My Games\big.iso"
 target/release/idm URL --sha256 <hex> -c 8 --limit 5M
 ```
+
+`-o` (also `--output`, `--dir`, `--path`, `-d`) takes a folder, or a full file
+path. A path counts as a file when it already exists as a file, or when it
+doesn't exist yet and ends in an extension such as `.iso` or `.rar`. An
+existing file is never overwritten; idm saves `name (1).ext` next to it.
+Folders are created as needed. To force a folder whose name contains a dot,
+end it with `\`.
 
 Press Ctrl-C to pause. Run the same command again to resume. Loopback and
 private-network addresses are refused unless you pass `--allow-private`.
