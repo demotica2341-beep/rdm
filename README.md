@@ -1,7 +1,6 @@
 # idm
 
-A segmented, resumable HTTP(S) download engine in Rust, built from
-[the build plan](Rust%20Downloader%20Engine%20Build%20Plan.md).
+A segmented, resumable HTTP(S) download engine in Rust.
 
 | Crate | What it is |
 | --- | --- |
