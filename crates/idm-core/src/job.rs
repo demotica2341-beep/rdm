@@ -25,6 +25,8 @@ use crate::{Config, EventSender, Inner, JobControl, Request};
 
 struct Env<'a> {
     inner: &'a Inner,
+    /// `inner.client` plus this request's own headers.
+    client: crate::net::HttpClient,
     req: &'a Request,
     events: &'a Option<EventSender>,
     control: &'a JobControl,
@@ -82,11 +84,15 @@ async fn run_inner(
 ) -> Result<PathBuf> {
     let url = Url::parse(&req.url).map_err(|e| Error::InvalidUrl(e.to_string()))?;
     check_url(&url, inner.client.policy())?;
+    let client = inner
+        .client
+        .with_extra(crate::net::ExtraHeaders::new(&req.headers, &url)?);
     let sha256 = req.sha256.as_deref().map(parse_sha256).transpose()?;
     std::fs::create_dir_all(&req.dest_dir)?;
     let dir = canonical_dir(&req.dest_dir)?;
     let env = Env {
         inner,
+        client,
         req,
         events,
         control,
@@ -125,7 +131,7 @@ async fn probe_with_retries(env: &Env<'_>, url: &Url) -> Result<ProbeResult> {
     loop {
         let r = tokio::select! {
             _ = env.control.token().cancelled() => return Err(env.stopped(0)),
-            r = probe(&env.inner.client, &url) => r,
+            r = probe(&env.client, &url) => r,
         };
         let e = match r {
             Ok(p) => return Ok(p),
@@ -155,7 +161,7 @@ async fn probe_with_retries(env: &Env<'_>, url: &Url) -> Result<ProbeResult> {
                 let hook = env.req.refresh_url.as_ref().expect("checked");
                 let Some(new) = hook().await else { return Err(e) };
                 url = Url::parse(&new).map_err(|e| Error::InvalidUrl(e.to_string()))?;
-                check_url(&url, env.inner.client.policy())?;
+                check_url(&url, env.client.policy())?;
                 env.emit(Event::UrlRefreshed);
             }
             _ => return Err(e),
@@ -260,7 +266,7 @@ fn make_ctx(
         limiters.push(worker::make_limiter(rate));
     }
     Arc::new(Ctx {
-        client: env.inner.client.clone(),
+        client: env.client.clone(),
         url: RwLock::new((probe.final_url.clone(), 0)),
         if_range: probe.if_range().map(str::to_owned),
         etag: probe.etag.clone(),

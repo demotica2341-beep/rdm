@@ -70,6 +70,8 @@ pub struct Behavior {
     pub content_disposition: Option<String>,
     /// If set, `?token=` must match, else 403.
     pub token: Option<String>,
+    /// If set, the `Cookie` header must equal this, else 403.
+    pub require_cookie: Option<String>,
 }
 
 impl Default for Behavior {
@@ -94,6 +96,7 @@ impl Default for Behavior {
             unavailable_every: None,
             content_disposition: None,
             token: None,
+            require_cookie: None,
         }
     }
 }
@@ -177,6 +180,10 @@ pub struct Stats {
     pub max_active: AtomicUsize,
     /// Partial responses sent with a deliberately wrong `Content-Range`.
     pub bad_ranges: AtomicUsize,
+    /// File requests that carried a `Cookie` header.
+    pub with_cookie: AtomicUsize,
+    /// File requests that carried a `Referer` header.
+    pub with_referer: AtomicUsize,
 }
 
 struct Shared {
@@ -300,8 +307,20 @@ async fn file(
     let idx = sh.stats.requests.fetch_add(1, Ordering::SeqCst);
     let b = sh.behavior.lock().unwrap().clone();
 
+    let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
+    if cookie.is_some() {
+        sh.stats.with_cookie.fetch_add(1, Ordering::SeqCst);
+    }
+    if headers.contains_key(header::REFERER) {
+        sh.stats.with_referer.fetch_add(1, Ordering::SeqCst);
+    }
     if let Some(tok) = &b.token
         && query_param(&query, "token").as_deref() != Some(tok)
+    {
+        return status(StatusCode::FORBIDDEN);
+    }
+    if let Some(want) = &b.require_cookie
+        && cookie != Some(want.as_str())
     {
         return status(StatusCode::FORBIDDEN);
     }

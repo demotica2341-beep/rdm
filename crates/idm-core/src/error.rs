@@ -68,6 +68,9 @@ pub enum Error {
     #[error("unsafe destination: {0}")]
     UnsafePath(String),
 
+    #[error("header `{0}` cannot be set by the caller")]
+    InvalidHeader(String),
+
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 

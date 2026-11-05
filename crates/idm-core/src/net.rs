@@ -226,11 +226,72 @@ impl Default for NetConfig {
     }
 }
 
+/// Headers the engine sets itself. A caller may not supply these.
+const RESERVED: &[header::HeaderName] = &[
+    header::RANGE,
+    header::IF_RANGE,
+    header::ACCEPT_ENCODING,
+    header::HOST,
+    header::CONTENT_LENGTH,
+    header::TRANSFER_ENCODING,
+    header::CONNECTION,
+    header::TE,
+    header::UPGRADE,
+    header::PROXY_AUTHORIZATION,
+];
+
+/// Headers that carry credentials. They go only to the origin of the URL the
+/// caller asked for, never to another host a redirect points at.
+const CREDENTIALS: &[header::HeaderName] = &[header::COOKIE, header::AUTHORIZATION];
+
+/// Caller-supplied headers for one job (cookies, referer, user agent from a
+/// browser hand-off). No `Debug`: the values may be session cookies.
+#[derive(Clone, Default)]
+pub(crate) struct ExtraHeaders {
+    plain: HeaderMap,
+    credentials: HeaderMap,
+    origin: Option<url::Origin>,
+}
+
+impl ExtraHeaders {
+    /// Validates `headers` and binds credentials to `origin_of`'s origin.
+    pub(crate) fn new(headers: &HeaderMap, origin_of: &Url) -> Result<Self> {
+        let mut out = Self {
+            origin: Some(origin_of.origin()),
+            ..Self::default()
+        };
+        for (k, v) in headers {
+            if RESERVED.contains(k) || k.as_str().starts_with("proxy-") {
+                return Err(Error::InvalidHeader(k.as_str().to_owned()));
+            }
+            if CREDENTIALS.contains(k) {
+                out.credentials.append(k, v.clone());
+            } else {
+                out.plain.append(k, v.clone());
+            }
+        }
+        Ok(out)
+    }
+
+    fn apply(&self, url: &Url, mut req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        for (k, v) in &self.plain {
+            req = req.header(k, v);
+        }
+        if self.origin.as_ref() == Some(&url.origin()) {
+            for (k, v) in &self.credentials {
+                req = req.header(k, v);
+            }
+        }
+        req
+    }
+}
+
 /// A reqwest client wrapped with the network policy and manual redirects.
 #[derive(Clone)]
 pub struct HttpClient {
     client: reqwest::Client,
     cfg: NetConfig,
+    extra: Arc<ExtraHeaders>,
 }
 
 impl HttpClient {
@@ -257,7 +318,20 @@ impl HttpClient {
             }))
             .build()
             .map_err(Error::from_reqwest)?;
-        Ok(Self { client, cfg })
+        Ok(Self {
+            client,
+            cfg,
+            extra: Arc::default(),
+        })
+    }
+
+    /// The same client (sharing its connection pool) that also sends `extra`.
+    pub(crate) fn with_extra(&self, extra: ExtraHeaders) -> Self {
+        Self {
+            client: self.client.clone(),
+            cfg: self.cfg.clone(),
+            extra: Arc::new(extra),
+        }
     }
 
     pub fn policy(&self) -> &NetworkPolicy {
@@ -274,6 +348,8 @@ impl HttpClient {
                 .client
                 .get(current.clone())
                 .header(header::ACCEPT_ENCODING, HeaderValue::from_static("identity"));
+            // Caller headers first, so the engine's own (`Range`, ...) win.
+            req = self.extra.apply(&current, req);
             for (k, v) in headers {
                 req = req.header(k, v);
             }

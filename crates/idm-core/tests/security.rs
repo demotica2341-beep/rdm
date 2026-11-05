@@ -241,3 +241,71 @@ async fn user_supplied_name_is_sanitized_too() {
     assert_eq!(out.path().file_name().unwrap(), "escape.txt");
     assert_eq!(list(outer.path()), vec!["d"]);
 }
+
+fn hv(s: &str) -> idm_core::header::HeaderValue {
+    idm_core::header::HeaderValue::from_str(s).unwrap()
+}
+
+#[tokio::test]
+async fn caller_headers_reach_every_request() {
+    use idm_core::header::{COOKIE, REFERER};
+    let srv = TestServer::start(Behavior {
+        require_cookie: Some("sid=abc".into()),
+        ..Behavior::sized(8 << 20)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let dl = Downloader::new(cfg()).unwrap();
+    let req = Request::new(srv.file_url(), dir.path())
+        .connections(4)
+        .header(COOKIE, hv("sid=abc"))
+        .header(REFERER, hv("https://example.com/page"));
+    let out = run(&dl, req).await;
+    let path = out.result.expect("download with cookie");
+    assert_eq!(sha_file(&path), srv.sha256());
+    let s = srv.stats();
+    let reqs = s.requests.load(Ordering::SeqCst);
+    assert!(reqs > 1, "probe plus segment requests");
+    assert_eq!(s.with_cookie.load(Ordering::SeqCst), reqs);
+    assert_eq!(s.with_referer.load(Ordering::SeqCst), reqs);
+}
+
+#[tokio::test]
+async fn cookies_do_not_follow_cross_origin_redirects() {
+    use idm_core::header::{COOKIE, REFERER};
+    // Different port means different origin.
+    let target = TestServer::start(Behavior::sized(4 << 20)).await;
+    let front = TestServer::start(Behavior::sized(1)).await;
+    let url = front.url(&format!("/redirect-to?url={}", target.file_url()));
+    let dir = tempfile::tempdir().unwrap();
+    let dl = Downloader::new(cfg()).unwrap();
+    let req = Request::new(url, dir.path())
+        .header(COOKIE, hv("sid=secret"))
+        .header(REFERER, hv("https://example.com/page"));
+    let path = run(&dl, req).await.result.expect("download");
+    assert_eq!(sha_file(&path), target.sha256());
+    let s = target.stats();
+    assert!(s.requests.load(Ordering::SeqCst) > 0);
+    assert_eq!(s.with_cookie.load(Ordering::SeqCst), 0, "cookie leaked");
+    // Non-credential headers still go along, as a browser would send them.
+    assert_eq!(
+        s.with_referer.load(Ordering::SeqCst),
+        s.requests.load(Ordering::SeqCst)
+    );
+}
+
+#[tokio::test]
+async fn engine_controlled_headers_are_rejected() {
+    use idm_core::header::RANGE;
+    let srv = TestServer::start(Behavior::sized(1000)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let dl = Downloader::new(cfg()).unwrap();
+    let req = Request::new(srv.file_url(), dir.path()).header(RANGE, hv("bytes=5-"));
+    let out = run(&dl, req).await;
+    assert!(
+        matches!(out.result, Err(Error::InvalidHeader(ref h)) if h == "range"),
+        "{:?}",
+        out.result
+    );
+    assert_eq!(srv.stats().requests.load(Ordering::SeqCst), 0);
+}

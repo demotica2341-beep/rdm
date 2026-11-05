@@ -7,6 +7,8 @@ A segmented, resumable HTTP(S) download engine in Rust, built from
 | --- | --- |
 | `crates/idm-core` | The engine. A library with no UI. It takes a `Request` and reports through `Event`s. |
 | `crates/idm-cli` | `idm`, a command-line front end. |
+| `crates/idm-host` | `idm-host`, a browser Native Messaging host. |
+| `extension/` | A Chrome/Edge extension that hands browser downloads to `idm-host`. |
 | `crates/idm-testserver` | A scriptable mock server (library + binary) for tests and benchmarks. |
 
 `idm-server` and `idm-proto` from the plan are not started yet.
@@ -22,6 +24,61 @@ target/release/idm URL --sha256 <hex> -c 8 --limit 5M
 Press Ctrl-C to pause. Run the same command again to resume. Loopback and
 private-network addresses are refused unless you pass `--allow-private`.
 
+## Use it from the browser
+
+The extension catches downloads in Chrome, Edge, Brave or Chromium and hands
+them to the engine together with the page's cookies, so files behind a login
+download too.
+
+1. Build and register the host. This writes a manifest and per-user registry
+   keys (`HKCU`, no admin rights needed):
+   ```text
+   cargo build --release
+   target\release\idm-host.exe install
+   ```
+   Run it again if you move the `.exe`. `idm-host uninstall` removes the
+   registration.
+2. Open `chrome://extensions` (or `edge://extensions`), turn on **Developer
+   mode**, click **Load unpacked**, and pick the `extension` folder. The ID
+   shown should be `pknafknpfgklbjopbclhcoadpjdkpngi`. The key in the
+   manifest fixes it, and the host only accepts that ID. To allow a different
+   ID, use `idm-host install --extension-id <ID>`.
+3. Click the idm toolbar icon. It should show the engine version and the
+   download folder.
+
+Downloads now go to idm, and the popup shows progress with pause, resume and
+cancel. Right-click a link and choose **Download with idm** to send one
+directly. Untick *Take over browser downloads* to switch capture off. If the
+host isn't running, downloads stay in the browser.
+
+Settings live in `%APPDATA%\idm\host.json` (`~/.config/idm/host.json` on
+Linux):
+
+```json
+{
+  "downloadDir": "C:\\Users\\you\\Downloads",
+  "connections": 8,
+  "maxConnections": 16,
+  "maxJobs": 3,
+  "rateLimit": null,
+  "allowPrivate": false
+}
+```
+
+When the browser closes, running downloads pause and save their state.
+**Resume** in the popup continues them later.
+
+Safety rules for browser hand-offs (a web page can start a download):
+- Only the extension ID in the manifest can start the host. The browser
+  enforces this.
+- Files are saved only to `downloadDir`. The extension can suggest a name,
+  and the engine sanitizes it.
+- `Cookie` and `Authorization` go only to the origin they were given for,
+  never to a host a redirect points at. They are never written to disk.
+- Loopback and LAN addresses stay blocked unless `allowPrivate` is set.
+- Engine-controlled headers (`Range`, `Host`, `Proxy-*`, ...) can't be set,
+  and a value containing CR/LF is rejected.
+
 ## Use the library
 
 ```rust
@@ -36,7 +93,8 @@ let path = job.wait().await?;
 ```
 
 `job.control()` gives `pause()` (keeps `.part` and state for resume) and
-`cancel()` (deletes them).
+`cancel()` (deletes them). `Request::header(name, value)` adds request
+headers such as cookies. See the safety rules above.
 
 ## How it works
 
@@ -80,7 +138,7 @@ Security:
 ## Tests
 
 ```text
-cargo test --workspace                       # ~100 tests, ~55 s
+cargo test --workspace                       # ~130 tests, ~60 s
 IDM_CRASH_ITERS=100 cargo test -p idm-cli --test crash -- --nocapture
 cargo test --release -p idm-core --test perf -- --ignored --nocapture --test-threads=1
 ```
@@ -98,3 +156,7 @@ See [bench/RESULTS.md](bench/RESULTS.md) for recorded numbers.
 - The state file is JSON next to the download. It stores a hash of the URL,
   not the URL itself. SQLite is planned for the server.
 - CI runs on Linux and Windows. macOS is not tested.
+- The extension can't tell when a download came from a form `POST`. It
+  re-fetches with `GET`, which can return the wrong file. Untick *Take over
+  browser downloads* for such sites.
+- Firefox is not supported yet. Its extension and host manifests differ.

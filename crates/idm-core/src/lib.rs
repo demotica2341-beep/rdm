@@ -44,6 +44,9 @@ use tokio_util::sync::CancellationToken;
 pub use error::{Error, Result};
 pub use event::{Event, Progress};
 pub use net::{HostResolver, NetConfig, NetworkPolicy};
+/// Re-exported so callers can build [`Request::headers`] without adding
+/// `reqwest` themselves.
+pub use reqwest::header;
 pub use retry::Backoff;
 
 /// Channel the engine sends events on.
@@ -141,6 +144,13 @@ pub struct Request {
     /// Fetch front to back so the file can be consumed while downloading.
     pub sequential: bool,
     pub refresh_url: Option<RefreshHook>,
+    /// Extra request headers, such as the browser's `Cookie`, `Referer`, and
+    /// `User-Agent` when a download is handed off from a browser. `Cookie`
+    /// and `Authorization` are sent only to the origin of `url`, never to a
+    /// host a redirect points at. Headers the engine controls (`Range`,
+    /// `If-Range`, `Accept-Encoding`, `Host`, hop-by-hop, `Proxy-*`) are
+    /// rejected with [`Error::InvalidHeader`]. Never written to the state file.
+    pub headers: reqwest::header::HeaderMap,
 }
 
 impl std::fmt::Debug for Request {
@@ -168,6 +178,7 @@ impl Request {
             rate_limit: None,
             sequential: false,
             refresh_url: None,
+            headers: reqwest::header::HeaderMap::new(),
         }
     }
 
@@ -193,6 +204,12 @@ impl Request {
 
     pub fn sequential(mut self, on: bool) -> Self {
         self.sequential = on;
+        self
+    }
+
+    /// Adds a request header. See [`Request::headers`] for the rules.
+    pub fn header(mut self, name: reqwest::header::HeaderName, value: reqwest::header::HeaderValue) -> Self {
+        self.headers.append(name, value);
         self
     }
 

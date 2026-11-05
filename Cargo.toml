@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/idm-core", "crates/idm-cli", "crates/idm-testserver"]
+members = ["crates/idm-core", "crates/idm-cli", "crates/idm-host", "crates/idm-testserver"]
 
 [workspace.package]
 edition = "2024"
