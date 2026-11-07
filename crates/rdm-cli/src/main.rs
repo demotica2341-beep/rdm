@@ -1,6 +1,6 @@
 //! `rdm`: a command-line front end for `rdm-core`.
 
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -10,14 +10,24 @@ use anyhow::{Context, Result, bail};
 use clap::Parser;
 use rdm_core::{Config, Downloader, Error, Event, NetConfig, NetworkPolicy, Request};
 
+mod library;
+mod tui;
+
+use library::{Busy, Library, Options, Tracker};
+
 /// Fast, resumable, segmented downloads.
 ///
-/// Press Ctrl-C to pause; run the same command again to resume.
+/// Press Ctrl-C to pause; run the same command again to resume. If the link
+/// expired meanwhile, run it with a fresh link from the website: the download
+/// continues where it stopped.
+///
+/// Run `rdm` without a URL to open the download manager, which lists every
+/// download and can pause, resume, and give a download a new link.
 #[derive(Parser, Debug)]
 #[command(name = "rdm", version)]
-struct Args {
-    /// URL to download (http or https).
-    url: String,
+pub(crate) struct Args {
+    /// URL to download (http or https). Omit it to open the download manager.
+    url: Option<String>,
 
     /// Folder to save into, or a full file path such as D:\Games\setup.rar.
     #[arg(
@@ -140,7 +150,21 @@ async fn main() -> ExitCode {
             .with_writer(std::io::stderr)
             .init();
     }
-    match run(args).await {
+    // The manager needs a terminal; from a script, a missing URL is a mistake.
+    if args.url.is_none() && !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+        use clap::CommandFactory;
+        Args::command()
+            .error(
+                clap::error::ErrorKind::MissingRequiredArgument,
+                "no URL given (run `rdm` in a terminal to open the download manager)",
+            )
+            .exit();
+    }
+    let result = match args.url.clone() {
+        Some(url) => run(args, url).await,
+        None => tui::run(args).await.map(|()| ExitCode::SUCCESS),
+    };
+    match result {
         Ok(code) => code,
         Err(e) => {
             eprintln!("error: {e:#}");
@@ -149,11 +173,12 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run(args: Args) -> Result<ExitCode> {
+/// Engine settings from the command line.
+pub(crate) fn engine_config(args: &Args) -> Result<Config> {
     if args.connections == 0 || args.max_connections == 0 {
         bail!("connection counts must be at least 1");
     }
-    let cfg = Config {
+    Ok(Config {
         network: NetConfig {
             policy: if args.allow_private {
                 NetworkPolicy::AllowPrivate
@@ -169,8 +194,11 @@ async fn run(args: Args) -> Result<ExitCode> {
         stall_timeout: Duration::from_secs(args.stall_timeout.max(1)),
         max_file_size: args.max_size,
         ..Config::default()
-    };
-    let dl = Downloader::new(cfg).context("could not set up the HTTP client")?;
+    })
+}
+
+async fn run(args: Args, url: String) -> Result<ExitCode> {
+    let dl = Downloader::new(engine_config(&args)?).context("could not set up the HTTP client")?;
     let (dir, name) = split_output(&args.output_dir, args.name.clone());
     if name.is_some() && args.name.is_none() && !args.quiet {
         eprintln!(
@@ -180,15 +208,35 @@ async fn run(args: Args) -> Result<ExitCode> {
         );
     }
     std::fs::create_dir_all(&dir).with_context(|| format!("cannot use download folder {}", dir.display()))?;
-    let mut req = Request::new(args.url.clone(), dir)
+    let dir = std::path::absolute(&dir).unwrap_or(dir);
+    let mut req = Request::new(url.clone(), &dir)
         .connections(args.connections)
         .sequential(args.sequential);
-    req.file_name = name;
+    req.file_name = name.clone();
     req.sha256 = args.sha256.clone();
     req.rate_limit = args.limit;
 
+    // Record the download so the manager can resume it later. The list is a
+    // convenience: if it can't be used, the download still runs.
+    let options = Options {
+        connections: Some(args.connections),
+        limit: args.limit.map(NonZeroU32::get),
+        sequential: args.sequential,
+        sha256: args.sha256.clone(),
+    };
+    let tracker =
+        match Library::open().and_then(|lib| Tracker::begin(&lib, &url, &dir, name.as_deref(), options)) {
+            Ok(t) => Some(t),
+            Err(e) if e.is::<Busy>() => bail!("{e}"),
+            Err(e) => {
+                eprintln!("warning: not saved in the download list: {e:#}");
+                None
+            }
+        };
+
     let job = dl.start(req);
     let (control, mut events, handle) = job.into_parts();
+    let mut busy = false;
 
     let ctrl_c = control.clone();
     tokio::spawn(async move {
@@ -201,6 +249,17 @@ async fn run(args: Args) -> Result<ExitCode> {
     let mut last_draw = Instant::now() - Duration::from_secs(1);
     let mut stderr = std::io::stderr();
     while let Some(ev) = events.recv().await {
+        if let (Event::Started { file_name, total, .. }, Some(t)) = (&ev, &tracker)
+            && let Err(e) = t.started(file_name, *total)
+        {
+            if e.is::<Busy>() {
+                // An older entry for this file is running in another window.
+                busy = true;
+                control.pause();
+                continue;
+            }
+            eprintln!("warning: download list: {e:#}");
+        }
         if quiet {
             continue;
         }
@@ -272,7 +331,14 @@ async fn run(args: Args) -> Result<ExitCode> {
         }
     }
 
-    match handle.await.context("download task crashed")? {
+    let result = handle.await.context("download task crashed")?;
+    if busy {
+        bail!("{Busy}");
+    }
+    if let Some(t) = tracker {
+        t.finish(&result);
+    }
+    match result {
         Ok(path) => {
             println!("{}", path.display());
             Ok(ExitCode::SUCCESS)
@@ -283,6 +349,11 @@ async fn run(args: Args) -> Result<ExitCode> {
         }
         // The engine's message already includes its cause; anyhow's `{:#}`
         // would print the cause a second time.
+        Err(e @ Error::LinkExpired(_)) => Err(anyhow::anyhow!(
+            "{e}\n\nThe link has probably expired. Your progress is kept. Get a new \
+             link from the website and run the same command with it, or run `rdm` \
+             and type `/link <#> <new link>`."
+        )),
         Err(e) => Err(anyhow::anyhow!("{e}")),
     }
 }
@@ -501,7 +572,7 @@ mod tests {
         ])))
         .unwrap();
         assert_eq!(a.output_dir, PathBuf::from("E:\\New folder"));
-        assert_eq!(a.url, url);
+        assert_eq!(a.url.as_deref(), Some(url));
     }
 
     #[test]

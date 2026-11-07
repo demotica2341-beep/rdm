@@ -1,0 +1,498 @@
+//! The saved download list, `%APPDATA%\rdm\downloads.json`
+//! (`~/.config/rdm/downloads.json` on Linux).
+//!
+//! Every download started from the command line or the TUI is recorded here
+//! with its link, folder and status, so a download interrupted by closing the
+//! terminal or shutting down the PC can be found and resumed later, with a new
+//! link if the old one expired.
+//!
+//! Several `rdm` processes can use the list at once. Changes are made under an
+//! exclusive lock on `downloads.lock` and written atomically. A process that
+//! runs a download also holds a lock on `locks\<id>.lock`. The OS drops that
+//! lock when the process ends, even on a crash or power loss, so a download
+//! marked "downloading" whose lock is free was interrupted.
+//!
+//! The list stores full links, which may contain access tokens. It lives in
+//! the user's private settings folder, like a browser's download history.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+const VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Status {
+    Downloading,
+    Paused,
+    Done,
+    Failed,
+    /// The server refused the link (HTTP 401/403/410). A new link is needed.
+    LinkExpired,
+}
+
+/// Per-download settings, reused on resume.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Options {
+    pub connections: Option<usize>,
+    pub limit: Option<u32>,
+    pub sequential: bool,
+    pub sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Entry {
+    pub id: u64,
+    pub url: String,
+    pub dir: PathBuf,
+    /// Known once the server answered.
+    #[serde(default)]
+    pub file_name: Option<String>,
+    #[serde(default)]
+    pub total: Option<u64>,
+    pub status: Status,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub options: Options,
+    /// Unix seconds.
+    pub added: u64,
+    pub updated: u64,
+}
+
+impl Entry {
+    /// The finished file's path, once the name is known.
+    pub fn path(&self) -> Option<PathBuf> {
+        self.file_name.as_ref().map(|n| self.dir.join(n))
+    }
+
+    /// Bytes on disk according to the resume state, if there is one.
+    pub fn saved_bytes(&self) -> Option<u64> {
+        let part = rdm_core::sink::part_path(&self.path()?);
+        rdm_core::state::State::load(&rdm_core::state::state_path(&part)).map(|s| s.downloaded())
+    }
+
+    pub fn display_name(&self) -> String {
+        self.file_name.clone().unwrap_or_else(|| {
+            let path = self.url.split(['?', '#']).next().unwrap_or_default();
+            path.rsplit('/')
+                .find(|s| !s.is_empty())
+                .unwrap_or(&self.url)
+                .to_owned()
+        })
+    }
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct List {
+    pub version: u32,
+    pub next_id: u64,
+    pub downloads: Vec<Entry>,
+}
+
+impl List {
+    pub fn get(&self, id: u64) -> Option<&Entry> {
+        self.downloads.iter().find(|e| e.id == id)
+    }
+
+    pub fn get_mut(&mut self, id: u64) -> Option<&mut Entry> {
+        self.downloads.iter_mut().find(|e| e.id == id)
+    }
+
+    pub fn remove(&mut self, id: u64) -> Option<Entry> {
+        let i = self.downloads.iter().position(|e| e.id == id)?;
+        Some(self.downloads.remove(i))
+    }
+
+    /// Adds an entry and returns its new ID.
+    pub fn add(&mut self, url: String, dir: PathBuf, file_name: Option<String>, options: Options) -> u64 {
+        self.next_id = self
+            .next_id
+            .max(self.downloads.iter().map(|e| e.id).max().unwrap_or(0))
+            + 1;
+        let now = now();
+        self.downloads.push(Entry {
+            id: self.next_id,
+            url,
+            dir,
+            file_name,
+            total: None,
+            status: Status::Downloading,
+            error: None,
+            options,
+            added: now,
+            updated: now,
+        });
+        self.next_id
+    }
+
+    /// An unfinished download of `url` into `dir`.
+    pub fn find_unfinished(&self, url: &str, dir: &Path, name: Option<&str>) -> Option<u64> {
+        self.downloads
+            .iter()
+            .filter(|e| e.status != Status::Done && e.dir == dir)
+            .find(|e| e.url == url || (name.is_some() && e.file_name.as_deref() == name))
+            .map(|e| e.id)
+    }
+}
+
+pub fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Handle to the saved list.
+#[derive(Debug, Clone)]
+pub struct Library {
+    dir: PathBuf,
+}
+
+impl Library {
+    /// The list in the user's settings folder, or `RDM_HOME` if set.
+    pub fn open() -> Result<Self> {
+        let dir = match std::env::var_os("RDM_HOME") {
+            Some(d) => PathBuf::from(d),
+            None => dirs::config_dir()
+                .context("no settings folder for this user")?
+                .join("rdm"),
+        };
+        Self::at(dir)
+    }
+
+    pub fn at(dir: PathBuf) -> Result<Self> {
+        fs::create_dir_all(dir.join("locks")).with_context(|| format!("cannot create {}", dir.display()))?;
+        Ok(Self { dir })
+    }
+
+    pub fn file(&self) -> PathBuf {
+        self.dir.join("downloads.json")
+    }
+
+    fn guard(&self) -> Result<File> {
+        let f = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.dir.join("downloads.lock"))?;
+        f.lock()?;
+        Ok(f)
+    }
+
+    fn read(&self) -> List {
+        let path = self.file();
+        let list = match fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<List>(&bytes) {
+                Ok(l) => l,
+                Err(_) => {
+                    // Keep the damaged file for inspection instead of
+                    // silently losing it on the next write.
+                    let _ = fs::rename(&path, self.dir.join("downloads.json.bad"));
+                    List::default()
+                }
+            },
+            Err(_) => List::default(),
+        };
+        List {
+            version: VERSION,
+            ..list
+        }
+    }
+
+    /// A snapshot of the list.
+    pub fn load(&self) -> Result<List> {
+        let _g = self.guard()?;
+        Ok(self.read())
+    }
+
+    /// Reads, changes and saves the list under the lock.
+    pub fn update<T>(&self, f: impl FnOnce(&mut List) -> T) -> Result<T> {
+        let _g = self.guard()?;
+        let mut list = self.read();
+        let out = f(&mut list);
+        let tmp = self.dir.join("downloads.json.tmp");
+        {
+            let mut w = File::create(&tmp)?;
+            w.write_all(&serde_json::to_vec_pretty(&list)?)?;
+            w.sync_all()?;
+        }
+        fs::rename(&tmp, self.file())?;
+        Ok(out)
+    }
+
+    /// Marks download `id` as run by this process. `None` if another process
+    /// is running it.
+    pub fn claim(&self, id: u64) -> Result<Option<Claim>> {
+        let f = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.dir.join("locks").join(format!("{id}.lock")))?;
+        match f.try_lock() {
+            Ok(()) => Ok(Some(Claim(f))),
+            Err(fs::TryLockError::WouldBlock) => Ok(None),
+            Err(fs::TryLockError::Error(e)) => Err(e.into()),
+        }
+    }
+
+    /// Whether some process (this one included) is running download `id`.
+    pub fn is_running(&self, id: u64) -> bool {
+        matches!(self.claim(id), Ok(None))
+    }
+
+    /// The status to show: "downloading" with nobody running it means the
+    /// process was closed or the PC shut down.
+    pub fn effective(&self, e: &Entry) -> Status {
+        if e.status == Status::Downloading && !self.is_running(e.id) {
+            Status::Paused
+        } else {
+            e.status
+        }
+    }
+
+    pub fn forget_lock(&self, id: u64) {
+        let _ = fs::remove_file(self.dir.join("locks").join(format!("{id}.lock")));
+    }
+}
+
+/// Settings the manager remembers between sessions.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Prefs {
+    /// Folder new downloads are saved into.
+    pub dir: Option<PathBuf>,
+    /// Speed limit for new downloads, bytes per second.
+    pub limit: Option<u32>,
+    /// Connections for new downloads.
+    pub connections: Option<usize>,
+}
+
+impl Library {
+    pub fn prefs(&self) -> Prefs {
+        fs::read(self.dir.join("prefs.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_prefs(&self, prefs: &Prefs) -> Result<()> {
+        let tmp = self.dir.join("prefs.json.tmp");
+        fs::write(&tmp, serde_json::to_vec_pretty(prefs)?)?;
+        fs::rename(&tmp, self.dir.join("prefs.json"))?;
+        Ok(())
+    }
+}
+
+/// Held while this process runs a download. Dropping it releases the lock.
+#[derive(Debug)]
+pub struct Claim(#[allow(dead_code)] File);
+
+/// Another process is already running this download.
+#[derive(Debug)]
+pub struct Busy;
+
+impl std::fmt::Display for Busy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("this download is already running in another rdm window")
+    }
+}
+
+impl std::error::Error for Busy {}
+
+/// Records one run of one download in the list.
+#[derive(Debug)]
+pub struct Tracker {
+    lib: Library,
+    pub id: u64,
+    _claim: Claim,
+}
+
+impl Tracker {
+    /// Finds the unfinished entry for this download, or adds one, and claims
+    /// it. Fails with [`Busy`] if another process is running it.
+    pub fn begin(lib: &Library, url: &str, dir: &Path, name: Option<&str>, options: Options) -> Result<Self> {
+        let id = lib.update(|l| match l.find_unfinished(url, dir, name) {
+            Some(id) => id,
+            None => l.add(
+                url.to_owned(),
+                dir.to_owned(),
+                name.map(str::to_owned),
+                options.clone(),
+            ),
+        })?;
+        Self::resume(lib, id, Some(url), options)
+    }
+
+    /// Claims entry `id` to run it, optionally with a new link.
+    pub fn resume(lib: &Library, id: u64, url: Option<&str>, options: Options) -> Result<Self> {
+        let claim = lib.claim(id)?.ok_or(Busy)?;
+        lib.update(|l| {
+            if let Some(e) = l.get_mut(id) {
+                if let Some(u) = url {
+                    e.url = u.to_owned();
+                }
+                e.options = options;
+                e.status = Status::Downloading;
+                e.error = None;
+                e.updated = now();
+            }
+        })?;
+        Ok(Self {
+            lib: lib.clone(),
+            id,
+            _claim: claim,
+        })
+    }
+
+    /// The server answered: record the file name and size. If an older
+    /// entry describes the same file (started from an earlier, now expired
+    /// link), it is merged into this one. Fails with [`Busy`] if that older
+    /// entry is running in another process.
+    pub fn started(&self, file_name: &str, total: Option<u64>) -> Result<()> {
+        let lib = &self.lib;
+        lib.update(|l| {
+            let me = l.get(self.id)?;
+            let dir = me.dir.clone();
+            let twins: Vec<u64> = l
+                .downloads
+                .iter()
+                .filter(|e| {
+                    e.id != self.id
+                        && e.status != Status::Done
+                        && e.dir == dir
+                        && e.file_name.as_deref() == Some(file_name)
+                })
+                .map(|e| e.id)
+                .collect();
+            if twins.iter().any(|&t| lib.is_running(t)) {
+                return Some(Err(Busy));
+            }
+            let added = twins.iter().filter_map(|&t| l.remove(t)).map(|e| e.added).min();
+            let e = l.get_mut(self.id)?;
+            e.file_name = Some(file_name.to_owned());
+            e.total = total;
+            if let Some(a) = added {
+                e.added = e.added.min(a);
+            }
+            e.updated = now();
+            Some(Ok(twins))
+        })?
+        .unwrap_or(Ok(Vec::new()))
+        .map(|twins| twins.into_iter().for_each(|t| lib.forget_lock(t)))
+        .map_err(Into::into)
+    }
+
+    /// Records how the run ended.
+    pub fn finish(self, result: &rdm_core::Result<PathBuf>) {
+        let (status, error) = match result {
+            Ok(_) => (Status::Done, None),
+            Err(rdm_core::Error::Paused) => (Status::Paused, None),
+            Err(rdm_core::Error::Cancelled) => {
+                let _ = self.lib.update(|l| l.remove(self.id));
+                self.lib.forget_lock(self.id);
+                return;
+            }
+            Err(rdm_core::Error::LinkExpired(_)) => (Status::LinkExpired, Some(result_text(result))),
+            Err(_) => (Status::Failed, Some(result_text(result))),
+        };
+        let _ = self.lib.update(|l| {
+            if let Some(e) = l.get_mut(self.id) {
+                if let Ok(p) = result
+                    && let Some(n) = p.file_name()
+                {
+                    e.file_name = Some(n.to_string_lossy().into_owned());
+                }
+                e.status = status;
+                e.error = error;
+                e.updated = now();
+            }
+        });
+    }
+}
+
+fn result_text(r: &rdm_core::Result<PathBuf>) -> String {
+    match r {
+        Ok(p) => p.display().to_string(),
+        Err(e) => e.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lib() -> (tempfile::TempDir, Library) {
+        let d = tempfile::tempdir().unwrap();
+        let l = Library::at(d.path().to_owned()).unwrap();
+        (d, l)
+    }
+
+    #[test]
+    fn same_link_reuses_its_entry() {
+        let (_d, lib) = lib();
+        let dir = Path::new("D:/dl");
+        let a = Tracker::begin(&lib, "https://x/f?t=1", dir, None, Options::default()).unwrap();
+        let id = a.id;
+        a.finish(&Err(rdm_core::Error::Paused));
+        let b = Tracker::begin(&lib, "https://x/f?t=1", dir, None, Options::default()).unwrap();
+        assert_eq!(b.id, id);
+        assert_eq!(lib.load().unwrap().downloads.len(), 1);
+    }
+
+    #[test]
+    fn a_running_download_cannot_be_claimed_twice() {
+        let (_d, lib) = lib();
+        let dir = Path::new("D:/dl");
+        let a = Tracker::begin(&lib, "https://x/f", dir, None, Options::default()).unwrap();
+        assert!(lib.is_running(a.id));
+        let e = Tracker::begin(&lib, "https://x/f", dir, None, Options::default()).unwrap_err();
+        assert!(e.downcast_ref::<Busy>().is_some());
+        drop(a);
+        assert!(!lib.is_running(1));
+    }
+
+    #[test]
+    fn interrupted_download_shows_as_paused() {
+        let (_d, lib) = lib();
+        let t = Tracker::begin(&lib, "https://x/f", Path::new("D:/dl"), None, Options::default()).unwrap();
+        let entry = lib.load().unwrap().downloads[0].clone();
+        assert_eq!(lib.effective(&entry), Status::Downloading);
+        // The process dies without recording anything.
+        drop(t);
+        assert_eq!(lib.effective(&entry), Status::Paused);
+    }
+
+    #[test]
+    fn a_new_link_to_the_same_file_merges_the_old_entry() {
+        let (_d, lib) = lib();
+        let dir = Path::new("D:/dl");
+        let old = Tracker::begin(&lib, "https://x/f?t=old", dir, None, Options::default()).unwrap();
+        old.started("game.rar", Some(100)).unwrap();
+        old.finish(&Err(rdm_core::Error::LinkExpired(403)));
+        assert_eq!(lib.load().unwrap().downloads[0].status, Status::LinkExpired);
+
+        let new = Tracker::begin(&lib, "https://x/f?t=new", dir, None, Options::default()).unwrap();
+        new.started("game.rar", Some(100)).unwrap();
+        let list = lib.load().unwrap();
+        assert_eq!(list.downloads.len(), 1);
+        assert_eq!(list.downloads[0].url, "https://x/f?t=new");
+        assert_eq!(list.downloads[0].id, new.id);
+    }
+
+    #[test]
+    fn damaged_list_is_kept_aside() {
+        let (d, lib) = lib();
+        fs::write(lib.file(), b"{ nope").unwrap();
+        assert!(lib.load().unwrap().downloads.is_empty());
+        assert!(d.path().join("downloads.json.bad").exists());
+    }
+}

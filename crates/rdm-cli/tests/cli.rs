@@ -6,11 +6,63 @@ use std::sync::atomic::Ordering;
 use rdm_testserver::{Behavior, TestServer};
 use sha2::{Digest, Sha256};
 
+/// A download list of the tests' own, so they never touch the user's.
+fn home() -> &'static std::path::Path {
+    static HOME: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| tempfile::tempdir().unwrap()).path()
+}
+
 fn rdm(args: &[&str]) -> Output {
+    rdm_in(home(), args)
+}
+
+fn rdm_in(home: &std::path::Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_rdm"))
+        .env("RDM_HOME", home)
         .args(args)
         .output()
         .expect("run rdm")
+}
+
+fn saved_list(home: &std::path::Path) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(home.join("downloads.json")).unwrap()).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn downloads_are_recorded_and_expired_links_explained() {
+    let srv = TestServer::start(Behavior {
+        token: Some("new".into()),
+        ..Behavior::sized(1 << 20)
+    })
+    .await;
+    let home = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path().to_str().unwrap();
+
+    let old = format!("{}?token=old", srv.file_url());
+    let out = rdm_in(
+        home.path(),
+        &[&old, "-o", d, "--allow-private", "-q", "-n", "file"],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    let err = text(&out.stderr);
+    assert!(err.contains("expired") && err.contains("new link"), "{err}");
+    let list = saved_list(home.path());
+    assert_eq!(list["downloads"][0]["status"], "linkExpired");
+
+    // The same download with a fresh link: one entry, now finished.
+    let new = format!("{}?token=new", srv.file_url());
+    let out = rdm_in(
+        home.path(),
+        &[&new, "-o", d, "--allow-private", "-q", "-n", "file"],
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let list = saved_list(home.path());
+    let downloads = list["downloads"].as_array().unwrap();
+    assert_eq!(downloads.len(), 1, "{list:#}");
+    assert_eq!(downloads[0]["status"], "done");
+    assert_eq!(downloads[0]["fileName"], "file");
+    assert_eq!(downloads[0]["url"], new.as_str());
 }
 
 fn text(b: &[u8]) -> String {

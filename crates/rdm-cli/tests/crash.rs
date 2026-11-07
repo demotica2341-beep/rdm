@@ -30,8 +30,15 @@ impl Rng {
     }
 }
 
+fn home() -> &'static Path {
+    static HOME: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| tempfile::tempdir().unwrap()).path()
+}
+
 fn rdm(url: &str, dir: &Path) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_rdm"));
+    // Keep the test's runs out of the user's download list.
+    c.env("RDM_HOME", home());
     c.args([url, "-o"])
         .arg(dir)
         .args(["-c", "4", "--allow-private", "-q", "--stall-timeout", "3"])
