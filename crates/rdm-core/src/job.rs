@@ -216,6 +216,14 @@ fn choose_name(
                 });
                 discard_files(&part, &sp);
             }
+            // A different link to the same file: a fresh link from the
+            // website after the old one expired. Same name, same size and a
+            // matching validator prove it's the same file, so continue it.
+            // The state is rewritten with the new link's identity.
+            Some(s) if segmented && resumable(&s, base, probe, &part) => {
+                tracing::info!("continuing a partial download with a new link");
+                return Ok((base.to_owned(), Some(s)));
+            }
             Some(_) => {} // another download's state; leave it alone
             None => {
                 env.emit(Event::Restarted {

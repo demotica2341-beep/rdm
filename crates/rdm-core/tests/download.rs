@@ -352,6 +352,87 @@ async fn changed_etag_on_resume_restarts_from_zero() {
     assert_eq!(list(dir.path()), vec!["file"]);
 }
 
+/// Pauses a download of `url` once `at` bytes are in.
+async fn pause_url_midway(dl: &Downloader, url: String, dir: &std::path::Path, at: u64) -> u64 {
+    let out = run_with(dl, Request::new(url, dir).connections(4), |ev, c| {
+        if let Event::Progress(p) = ev
+            && p.downloaded >= at
+        {
+            c.pause();
+        }
+    })
+    .await;
+    assert!(matches!(out.result, Err(Error::Paused)), "{:?}", out.result);
+    match out.events.last() {
+        Some(Event::Paused { downloaded }) => *downloaded,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn new_link_continues_a_paused_download() {
+    let srv = TestServer::start(Behavior {
+        token: Some("a".into()),
+        throttle: Some(2 << 20),
+        ..Behavior::sized(8 << 20)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let d = dl(cfg());
+    let old = format!("{}?token=a", srv.file_url());
+    let saved = pause_url_midway(&d, old.clone(), dir.path(), 2 << 20).await;
+
+    // Hours later the link has expired: the old one is refused, and the
+    // partial download is left alone.
+    srv.update(|b| {
+        b.token = Some("b".into());
+        b.throttle = None;
+    });
+    let expired = run(&d, Request::new(old, dir.path())).await;
+    assert!(
+        matches!(expired.result, Err(Error::LinkExpired(403))),
+        "{:?}",
+        expired.result
+    );
+    assert_eq!(list(dir.path()), vec!["file.part", "file.part.rdm"]);
+
+    // A fresh link from the website continues where it stopped.
+    let out = run(
+        &d,
+        Request::new(format!("{}?token=b", srv.file_url()), dir.path()),
+    )
+    .await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    let resumed = out.events.iter().find_map(|e| match e {
+        Event::Started { resumed_from, .. } => Some(*resumed_from),
+        _ => None,
+    });
+    assert_eq!(resumed, Some(saved));
+    assert_eq!(out.count(|e| matches!(e, Event::Restarted { .. })), 0);
+    assert_eq!(list(dir.path()), vec!["file"]);
+}
+
+#[tokio::test]
+async fn new_link_to_a_different_file_does_not_reuse_progress() {
+    let srv = TestServer::start(Behavior {
+        throttle: Some(2 << 20),
+        ..Behavior::sized(8 << 20)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let d = dl(cfg());
+    pause_url_midway(&d, format!("{}?v=1", srv.file_url()), dir.path(), 2 << 20).await;
+    // Same name and size, but a different version of the file.
+    srv.update(|b| {
+        b.version += 1;
+        b.throttle = None;
+    });
+    let out = run(&d, Request::new(format!("{}?v=2", srv.file_url()), dir.path())).await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    // The other download's progress is kept, untouched, for its own link.
+    assert_eq!(list(dir.path()), vec!["file (1)", "file.part", "file.part.rdm"]);
+}
+
 /// One slow connection, so fast workers finish early and steal work, making
 /// new requests after the change.
 fn uneven(size: u64) -> Behavior {
