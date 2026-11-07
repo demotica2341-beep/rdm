@@ -55,6 +55,19 @@ Press **Ctrl-C** to pause. rdm saves its progress and exits.
 To resume, run **the same command again**. rdm finds the `.part` file and
 continues where it stopped, even after a reboot.
 
+**If the link has expired** (many download sites issue links that stop
+working after a few hours), the old command fails with `the link has expired
+or access was denied`. Your progress is kept. Get a new link from the website
+and run the command with the new link instead:
+
+```powershell
+rdm "https://site.example/new-link..." -o "E:\New folder"
+```
+
+As long as the new link serves the same file (same name and size, and the
+server reports the same version), rdm continues from where it stopped. If the
+server now names the file differently, add `-n` with the old name.
+
 While a download is in progress you will see two files next to it:
 
 | File | Meaning |
@@ -66,7 +79,106 @@ When the download completes, `.part` is renamed to `file.zip` and the
 `.part.rdm` file is deleted. Don't delete them while a download is paused,
 or it will have to start over.
 
-## 5. How it downloads
+## 5. The download manager
+
+Run `rdm` on its own, without a link, to open the download manager. It works
+like a chat: you type at the prompt at the bottom, and what happens scrolls by
+above it. The downloads in progress sit in a live panel just above the prompt.
+
+```text
+╭────────────────────────────────────────────────╮
+│ ✻ Welcome to rdm  v0.1.0                       │
+│                                                │
+│ Paste a link and press Enter to download it.   │
+│ Type / for commands, /help for keys.           │
+│                                                │
+│ saving to E:\New folder                        │
+╰────────────────────────────────────────────────╯
+
+> https://site.example/d/big.iso?token=...
+● #2 Connecting to site.example
+
+● #2 Downloading big.iso (4.0 GiB)
+  ⎿  into E:\New folder
+
+> /resume 1
+✗ #1 Resident.Evil.2.rar: the link has expired or access was denied (HTTP 403)
+  ⎿  The link has probably expired. Your progress is kept.
+     Get a new link from the website, then: /link 1 <new link>
+
+ Downloads · 1 active · ↓ 6.1 MiB/s ────────────────────────────────────────────────────
+‖ #1   Resident.Evil.2.rar  █████████░░░  78.4%  19.9 / 23.6 GiB              link expired
+⠹ #2   big.iso              ███░░░░░░░░░  21.0%  860 MiB / 4.0 GiB  6.1 MiB/s  downloading
+╭──────────────────────────────────────────────────────────────────────────────────────╮
+│> Paste a link to download, or type / for commands                                    │
+╰──────────────────────────────────────────────────────────────────────────────────────╯
+ ? for shortcuts · / for commands                     E:\New folder · 8 conn · no limit 
+```
+
+**To download something, paste its link and press Enter.** It goes into the
+folder shown at the bottom right. To use another folder for one download, put
+the folder after the link: `https://site.example/file.zip D:\Games`.
+
+Everything else is a command that starts with `/`. Type `/` and a menu of
+commands appears; keep typing to narrow it down, use `↑` `↓` to choose, and
+`Tab` to fill it in.
+
+Every download has a number (`#1`, `#2`, …). Commands take that number, or act
+on the obvious download when you leave it out: `/pause` with one download
+running pauses that one.
+
+| Command | Does |
+| --- | --- |
+| *a link* `[folder]` | Download it. `/get` does the same |
+| `/list` | List all downloads, finished ones included |
+| `/pause [#\|all]` | Pause a download |
+| `/resume [#\|all]` | Resume a paused or failed download |
+| `/link [#] <new link>` | Give a download a fresh link and continue it (for expired links) |
+| `/delete <#>` | Delete a download and its partial file. Asks first. A finished file is kept |
+| `/forget <#>` | Remove a download from the list, keeping its files |
+| `/prune` | Remove finished downloads from the list |
+| `/open [#]` | Open the download's folder in Explorer |
+| `/dir [folder]` | Show or set the folder for new downloads |
+| `/limit [rate\|off]` | Show or set the speed limit for new downloads, e.g. `2M` |
+| `/connections [n]` | Show or set connections for new downloads |
+| `/clear` | Clear the screen |
+| `/help` | Show the commands and keys |
+| `/quit` | Pause running downloads and exit |
+
+Short forms work too: `/pa 1` is `/pause 1`, and `/rm`, `/ls`, `/retry`,
+`/exit` are aliases.
+
+| Key | Does |
+| --- | --- |
+| `Enter` | Run the line |
+| `Tab` | Complete a command from the menu |
+| `↑` `↓` | Choose from the menu, or go back through earlier lines |
+| `PgUp` `PgDn` | Scroll the log. `Ctrl-End` jumps back to the bottom |
+| `Esc` | Close the menu, or clear the line |
+| `Ctrl-U` / `Ctrl-W` | Clear the line / delete the last word |
+| `Ctrl-L` | Clear the screen |
+| `Ctrl-C` | Clear the line. Press it twice on an empty line to quit |
+| `?` | Show help (on an empty line) |
+
+The panel's markers: a spinner means downloading here, `‖` paused, `!` link
+expired, `✗` failed, `◆` running in another `rdm` window. Downloads that were
+running when you closed the terminal or shut down the PC show as paused, and
+the welcome message offers `/resume all`.
+
+**A link expired?** The log says so and shows the command to use. Get a new
+link from the website and type `/link 1 <new link>` (or just `/link <new
+link>` if only one download needs it). It continues from where it stopped.
+
+To paste, right-click or press Ctrl-V (Ctrl-Shift-V in some terminals). The
+folder, speed limit and connection count you set are remembered for next
+time. Options on the command line win for that session: `rdm -o D:\Games
+--limit 2M`.
+
+The download list is saved in `%APPDATA%\rdm\downloads.json`. It holds the
+full links, which can include access tokens, so it sits in your private
+settings folder. Links are shown on screen without their tokens.
+
+## 6. How it downloads
 
 rdm splits the file into parts and fetches them over several connections at
 once (4 to start, more if it helps, up to 16). Each connection writes straight
@@ -77,7 +189,7 @@ nothing is zipped or unzipped. You get exactly the file the server sends: a
 If a connection stalls or drops, only its part is retried. If a connection
 is much slower than the others, it is replaced.
 
-## 6. Check the file
+## 7. Check the file
 
 If the website publishes a SHA-256 hash, pass it:
 
@@ -87,21 +199,41 @@ rdm https://example.com/file.iso --sha256 3f2a...e91c
 
 rdm keeps the file only if the hash matches.
 
-## 7. Download from the browser (optional)
+## 8. Download from the browser (optional)
 
-1. Register the helper once:
-   ```powershell
-   .\target\release\rdm-host.exe install
-   ```
-2. In Chrome or Edge, open `chrome://extensions` (or `edge://extensions`),
-   turn on **Developer mode**, click **Load unpacked**, and choose the
-   `extension` folder.
-3. Click the rdm toolbar icon. It should show the version and your download
+1. **Install the engine.** In the project folder, double-click
+   `install.cmd` (or run `powershell -ExecutionPolicy Bypass -File
+   .\install.ps1`). It builds rdm, copies `rdm.exe` and `rdm-host.exe` to
+   `%LOCALAPPDATA%\rdm\bin`, adds that folder to your PATH (it adds to PATH,
+   never replaces it) and registers the connector for Chrome, Edge, Brave and
+   Chromium. No admin rights are needed. Rebuilding or moving the project
+   folder no longer breaks the browser connection, because the browser runs
+   the installed copy. Run the installer again after updating rdm.
+2. **Load the extension.** Open `chrome://extensions` (or `edge://extensions`,
+   `brave://extensions`), turn on **Developer mode**, click **Load unpacked**,
+   and pick the `extension` folder (the installer opens it for you).
+3. **Check.** A setup page opens on first install and turns green once the
+   engine answers. The toolbar popup shows the engine version and download
    folder.
 
-Browser downloads now go to rdm, including files behind a login. Settings are
-in `%APPDATA%\rdm\host.json`. See [commands.md](commands.md#rdm-host) for
-details.
+Using it:
+
+- Downloads you start in the browser go to rdm. Untick *Take over browser
+  downloads* in the popup to switch that off. If the engine isn't running,
+  downloads stay in the browser.
+- **Send a link with a speed:** click the rdm toolbar icon, paste a link,
+  pick a speed (full speed, 10 MiB/s down to 100 KiB/s, or *Custom…* such as
+  `750K` or `3M`) and press **Download**.
+- **Right-click a link** and choose **Download with rdm**, then *Download
+  (default speed)*, *At full speed*, or a limit.
+- **Change the speed of a running download** with the speed list on its entry
+  in the popup. It reconnects briefly and continues at the new speed.
+- **Default speed**, in the popup, applies to downloads taken over from the
+  browser and to *Download (default speed)* in the right-click menu.
+
+Settings are in `%APPDATA%\rdm\host.json`. See
+[commands.md](commands.md#rdm-host) for details. To remove everything, run
+`install.cmd -Uninstall`.
 
 ## Troubleshooting
 
@@ -111,5 +243,7 @@ details.
 | `blocked by network policy: ...` | The URL points to your own PC or local network. Add `--allow-private` if you mean it. |
 | `retry 3 in 2.1s: ...` | A connection dropped and is being retried. No action needed. |
 | The download stopped with an error | Run the same command again. It resumes. |
+| `the link has expired or access was denied` | Get a new link from the website and run the command with it, or type `/link <#> <new link>` in the manager. Progress is kept. |
+| `already running in another rdm window` | That download is running elsewhere. Pause it there, or use that window. |
 | It starts from 0% on resume | The server gives no way to tell whether the file changed (no `ETag` or `Last-Modified`), so rdm can't safely resume it. |
 | Slow speed | Check that you didn't pass `--limit`. Try `-c 8`. Some servers cap each connection. |

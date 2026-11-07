@@ -45,6 +45,35 @@ rdm https://example.com/big.iso -c 4 --no-adaptive
 rdm https://example.com/big.iso -o D:\Downloads
 # ... press Ctrl-C to pause ...
 rdm https://example.com/big.iso -o D:\Downloads   # same command: resumes
+
+# The link expired overnight: run it with a fresh link from the website
+rdm "https://example.com/big.iso?token=NEW" -o D:\Downloads   # continues
+```
+
+## Download manager
+
+```powershell
+# Open it
+rdm
+
+# Open it with a folder, speed limit and connection count for new downloads
+rdm -o "E:\New folder" --limit 2M -c 8
+```
+
+Then, at its prompt:
+
+```text
+https://example.com/big.iso                 download into the current folder
+https://example.com/big.iso D:\Games        download into D:\Games
+/pause                                      pause the running download
+/pause all                                  pause everything
+/resume 3                                   resume download #3
+/resume all                                 resume everything left unfinished
+/link 3 https://example.com/new-link        continue #3 with a fresh link
+/delete 3                                   delete #3 and its partial file
+/dir D:\Games                               save new downloads there from now on
+/limit 2M                                   limit new downloads to 2 MiB/s
+/list                                       show every download
 ```
 
 ## Checking the file
@@ -107,9 +136,13 @@ rdm http://127.0.0.1:8080/file --allow-private -c 8
 ## Browser
 
 ```powershell
-# One-time setup, then load the extension folder in chrome://extensions
-.\target\release\rdm-host.exe install
+# One-time setup: builds, installs to %LOCALAPPDATA%\rdm\bin, connects the
+# browser. Then load the extension folder in chrome://extensions.
+.\install.cmd
 
-# Remove it again
-.\target\release\rdm-host.exe uninstall
+# After updating rdm, install again (skip the build if you just built it)
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -NoBuild
+
+# Remove it again (downloads and settings are kept)
+.\install.cmd -Uninstall
 ```

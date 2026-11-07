@@ -3,11 +3,18 @@
 ## rdm
 
 ```text
-rdm [OPTIONS] <URL>
+rdm [OPTIONS] <URL>     download a link
+rdm [OPTIONS]           open the download manager
 ```
 
 `<URL>` is the http or https address to download. Put it in quotes if it
-contains `&`.
+contains `&`. Without a URL, rdm opens the download manager (see
+[below](#the-download-manager)); the options then apply to downloads added in
+it.
+
+To continue a download whose link expired, run the same command with a fresh
+link from the website. rdm continues from where it stopped when the new link
+serves the same file.
 
 ### Where to save
 
@@ -64,9 +71,95 @@ At most 8 connections go to the same server at once, whatever `-c` says.
 Progress and messages go to stderr; only the final path goes to stdout, so
 `$path = rdm URL -q` captures it.
 
+### The download manager
+
+`rdm` with no URL, in a terminal, opens the download manager: a scrolling log,
+a live panel of downloads, and a prompt. Paste a link and press Enter to
+download it (optionally followed by a folder), or type a command:
+
+| Command | Aliases | Does |
+| --- | --- | --- |
+| *link* `[folder]`, `/get <link> [folder]` | `/add`, `/download` | Download a link |
+| `/list` | `/ls` | List all downloads |
+| `/pause [#\|all]` | `/stop` | Pause a download |
+| `/resume [#\|all]` | `/continue`, `/retry` | Resume a paused or failed download |
+| `/link [#] <new link>` | `/relink` | Give a download a fresh link and continue it |
+| `/delete <#>` | `/rm`, `/cancel` | Delete a download and its partial file (asks first; a finished file is kept) |
+| `/forget <#>` | | Remove from the list, keep the files |
+| `/prune` | | Remove finished downloads from the list |
+| `/open [#]` | | Open the folder of a download |
+| `/dir [folder]` | `/cd`, `/folder` | Show or set the folder for new downloads |
+| `/limit [rate\|off]` | | Show or set the speed limit for new downloads |
+| `/connections [n]` | `/conn` | Show or set connections for new downloads (1 to 64) |
+| `/clear` | `/cls` | Clear the screen |
+| `/help` | `/h`, `/?` | Show commands and keys |
+| `/quit` | `/exit`, `/q` | Pause running downloads and exit |
+
+`#` is the download's number, shown in the panel and in `/list`; `3` and `#3`
+both work. Without a number, a command acts on the only download it fits, or
+lists the candidates. A unique prefix of a command works (`/pa` = `/pause`).
+
+| Key | Does |
+| --- | --- |
+| `Enter` | Run the line; on the command menu, pick the highlighted command |
+| `Tab` | Complete the highlighted command |
+| `↑` `↓` | Move in the command menu, or through earlier lines |
+| `PgUp` `PgDn`, `Ctrl-Home` `Ctrl-End` | Scroll the log |
+| `Esc` | Close the menu or clear the line |
+| `Ctrl-U`, `Ctrl-W`, `Ctrl-A`, `Ctrl-E` | Clear the line, delete a word, go to start / end |
+| `Ctrl-L` | Clear the screen |
+| `Ctrl-C` | Clear the line; twice on an empty line quits (running downloads are paused and saved first; a third press quits at once) |
+| `?` | Help, on an empty line |
+
+Panel markers: spinner = downloading, `‖` paused, `!` link expired, `✗`
+failed, `◆` running in another `rdm` window.
+
+The folder, limit and connection count set with `/dir`, `/limit` and
+`/connections` are saved in `%APPDATA%\rdm\prefs.json`. `-o`, `--limit` and
+`-c` on the command line override them for that session.
+
+### Download list
+
+Every download, from the command line or the manager, is recorded in
+`%APPDATA%\rdm\downloads.json` (Linux: `~/.config/rdm/downloads.json`). Set
+`RDM_HOME` to keep the list in another folder. The list holds full links,
+which may contain access tokens; the manager shows them without the query
+string. A download can run in only one `rdm` window at a time.
+
+## install.cmd / install.ps1
+
+The one-step setup, in the project folder. Double-click `install.cmd`, or run
+`powershell -ExecutionPolicy Bypass -File .\install.ps1` with these options:
+
+| Command | Meaning |
+| --- | --- |
+| `install.cmd` | Build rdm, copy `rdm.exe` and `rdm-host.exe` to `%LOCALAPPDATA%\rdm\bin`, add that folder to PATH, register the browser connector, and open the `extension` folder for *Load unpacked*. |
+| `install.ps1 -NoBuild` | The same, using the programs already in `target\release`. |
+| `install.cmd -Uninstall` | Unregister the connector, delete `%LOCALAPPDATA%\rdm\bin` and take it off PATH. Downloads, the download list and settings are kept. |
+
+The installer only *adds* its folder to your user PATH, or removes that one
+entry; it never rewrites the rest. If the browser is using `rdm-host.exe`
+while you reinstall, the old copy is moved aside and the browser picks up the
+new one the next time it starts it. Without Rust, it tells you to install it
+from <https://rustup.rs>.
+
+## Browser extension
+
+| Where | What |
+| --- | --- |
+| Toolbar popup, top | Paste a link, pick a speed (full speed, 10 MiB/s … 100 KiB/s, or *Custom…* like `750K`, `1.5M`), press **Download**. |
+| Toolbar popup, *Default speed* | Speed for downloads taken over from the browser and for *Download (default speed)* in the right-click menu. |
+| Toolbar popup, each download | Pause, resume, cancel, and a speed list that changes the speed while it runs. |
+| Right-click a link | **Download with rdm** ▸ *Download (default speed)*, *At full speed*, *Limit to …*. |
+| `setup.html` | Opens on first install; shows whether the engine answers and how to install it. Also linked as **Setup** in the popup. |
+
+Speeds are binary units, like the command line: 1 MiB/s = 1024 KiB/s. A
+download's own limit and the host's `rateLimit` both apply; the lower wins.
+
 ## rdm-host
 
 The browser starts `rdm-host` itself. You only run it to register it.
+`install.cmd` does this for you.
 
 | Command | Meaning |
 | --- | --- |

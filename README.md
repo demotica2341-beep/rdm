@@ -40,8 +40,25 @@ existing file is never overwritten; rdm saves `name (1).ext` next to it.
 Folders are created as needed. To force a folder whose name contains a dot,
 end it with `\`.
 
-Press Ctrl-C to pause. Run the same command again to resume. Loopback and
-private-network addresses are refused unless you pass `--allow-private`.
+Press Ctrl-C to pause. Run the same command again to resume. If the link
+expired meanwhile, run the command with a fresh link: when it serves the same
+file (same name and size, matching `ETag` or `Last-Modified`), the download
+continues where it stopped. Loopback and private-network addresses are refused
+unless you pass `--allow-private`.
+
+### Download manager
+
+Run `rdm` with no link to open the download manager, a terminal UI built with
+[ratatui](https://ratatui.rs) in the style of chat-based coding tools: a
+scrolling activity log, a live panel of downloads, and a prompt. Paste a link
+and press Enter to download it, or type `/` for commands (`/pause`,
+`/resume`, `/link 3 <new link>` for an expired link, `/delete`, `/list`,
+`/dir`, `/limit`, `/help`, ...). It lists every download, including ones
+started from the command line and ones cut off by a shutdown.
+
+Downloads are recorded in `%APPDATA%\rdm\downloads.json`. Each running
+download holds a lock file, which the OS releases when the process ends, so a
+download whose window was closed shows as paused rather than as "downloading".
 
 ## Use it from the browser
 
@@ -49,26 +66,40 @@ The extension catches downloads in Chrome, Edge, Brave or Chromium and hands
 them to the engine together with the page's cookies, so files behind a login
 download too.
 
-1. Build and register the host. This writes a manifest and per-user registry
-   keys (`HKCU`, no admin rights needed):
-   ```text
-   cargo build --release
-   target\release\rdm-host.exe install
-   ```
-   Run it again if you move the `.exe`. `rdm-host uninstall` removes the
-   registration.
-2. Open `chrome://extensions` (or `edge://extensions`), turn on **Developer
-   mode**, click **Load unpacked**, and pick the `extension` folder. The ID
-   shown should be `pknafknpfgklbjopbclhcoadpjdkpngi`. The key in the
-   manifest fixes it, and the host only accepts that ID. To allow a different
-   ID, use `rdm-host install --extension-id <ID>`.
-3. Click the rdm toolbar icon. It should show the engine version and the
-   download folder.
+1. **Install the engine.** In the project folder, double-click
+   `install.cmd` (or run `powershell -ExecutionPolicy Bypass -File
+   .\install.ps1`). It builds rdm, copies `rdm.exe` and `rdm-host.exe` to
+   `%LOCALAPPDATA%\rdm\bin`, adds that folder to your PATH (it adds to PATH,
+   never replaces it) and registers the connector for Chrome, Edge, Brave and
+   Chromium. No admin rights are needed. Rebuilding or moving the project
+   folder no longer breaks the browser connection, because the browser runs
+   the installed copy. Run the installer again after updating rdm.
+2. **Load the extension.** Open `chrome://extensions` (or `edge://extensions`,
+   `brave://extensions`), turn on **Developer mode**, click **Load unpacked**,
+   and pick the `extension` folder (the installer opens it for you).
+3. **Check.** A setup page opens on first install and turns green once the
+   engine answers. The toolbar popup shows the engine version and download
+   folder.
 
-Downloads now go to rdm, and the popup shows progress with pause, resume and
-cancel. Right-click a link and choose **Download with rdm** to send one
-directly. Untick *Take over browser downloads* to switch capture off. If the
-host isn't running, downloads stay in the browser.
+The extension ID is `pknafknpfgklbjopbclhcoadpjdkpngi`, fixed by the key in
+the manifest; the connector only accepts that ID. To allow another, run
+`rdm-host install --extension-id <ID>`. To remove everything,
+`install.cmd -Uninstall` (downloads and settings are kept).
+
+Using it:
+
+- Downloads you start in the browser go to rdm. Untick *Take over browser
+  downloads* in the popup to switch that off. If the engine isn't running,
+  downloads stay in the browser.
+- **Send a link with a speed:** click the rdm toolbar icon, paste a link,
+  pick a speed (full speed, 10 MiB/s down to 100 KiB/s, or *Custom…* such as
+  `750K` or `3M`) and press **Download**.
+- **Right-click a link** and choose **Download with rdm**, then *Download
+  (default speed)*, *At full speed*, or a limit.
+- **Change the speed of a running download** with the speed list on its entry
+  in the popup. It reconnects briefly and continues at the new speed.
+- **Default speed**, in the popup, applies to downloads taken over from the
+  browser and to *Download (default speed)* in the right-click menu.
 
 Settings live in `%APPDATA%\rdm\host.json` (`~/.config/rdm/host.json` on
 Linux):
