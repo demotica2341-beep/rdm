@@ -37,6 +37,18 @@ struct Entry {
     file_name: Option<String>,
     downloaded: u64,
     run: Option<Running>,
+    /// The speed limit changed while running: the job was paused to apply
+    /// it and starts again by itself.
+    restart: bool,
+}
+
+/// A speed limit from the extension: 0 or `null` is full speed.
+fn limit(bytes_per_sec: Option<u64>) -> Option<NonZeroU32> {
+    bytes_per_sec.and_then(|b| NonZeroU32::new(b.min(u64::from(u32::MAX)) as u32))
+}
+
+fn limit_out(l: Option<NonZeroU32>) -> Option<u64> {
+    l.map(|l| u64::from(l.get()))
 }
 
 #[derive(Clone)]
@@ -161,7 +173,9 @@ where
     }
 
     tracing::info!("browser disconnected; pausing downloads");
-    for e in s.jobs.lock().expect("jobs lock").values() {
+    for e in s.jobs.lock().expect("jobs lock").values_mut() {
+        // Shutting down: a pending speed change must not start it again.
+        e.restart = false;
         if let Some(r) = &e.run {
             r.pause();
         }
@@ -202,14 +216,16 @@ impl Session {
                 referrer,
                 cookies,
                 user_agent,
+                rate_limit,
             } => {
                 if !valid_id(&id) {
                     return self.error(None, "invalid download id");
                 }
-                let req = match self.build_request(url, file_name, referrer, cookies, user_agent) {
+                let mut req = match self.build_request(url, file_name, referrer, cookies, user_agent) {
                     Ok(r) => r,
                     Err(e) => return self.send(Outgoing::Failed { id, error: e }),
                 };
+                req.rate_limit = limit(rate_limit);
                 let mut jobs = self.jobs.lock().expect("jobs lock");
                 if jobs.get(&id).is_some_and(|e| e.run.is_some()) {
                     drop(jobs);
@@ -222,15 +238,47 @@ impl Session {
                     file_name: None,
                     downloaded: 0,
                     run: None,
+                    restart: false,
                 });
                 entry.req = req;
                 drop(jobs);
                 self.start(id);
             }
-            Incoming::Pause { id } => match self.running(&id) {
-                Some(r) => r.pause(),
-                None => self.error(Some(&id), "not running"),
-            },
+            Incoming::SetLimit { id, rate_limit } => {
+                let mut jobs = self.jobs.lock().expect("jobs lock");
+                let Some(e) = jobs.get_mut(&id) else {
+                    drop(jobs);
+                    return self.error(Some(&id), "unknown download; send it again");
+                };
+                e.req.rate_limit = limit(rate_limit);
+                let new = limit_out(e.req.rate_limit);
+                if let Some(r) = &e.run {
+                    // The engine fixes a job's limit when it starts, so pause
+                    // and continue at once. Saved progress makes it quick.
+                    e.restart = true;
+                    r.pause();
+                }
+                drop(jobs);
+                self.send(Outgoing::Limit { id, rate_limit: new });
+            }
+            Incoming::Pause { id } => {
+                let mut jobs = self.jobs.lock().expect("jobs lock");
+                match jobs.get_mut(&id) {
+                    Some(Entry {
+                        run: Some(r),
+                        restart,
+                        ..
+                    }) => {
+                        // A real pause wins over a pending speed change.
+                        *restart = false;
+                        r.pause();
+                    }
+                    _ => {
+                        drop(jobs);
+                        self.error(Some(&id), "not running");
+                    }
+                }
+            }
             Incoming::Resume { id } => {
                 let known = self
                     .jobs
@@ -246,10 +294,6 @@ impl Session {
             }
             Incoming::Cancel { id, file_name } => self.cancel(id, file_name),
         }
-    }
-
-    fn running(&self, id: &str) -> Option<Running> {
-        self.jobs.lock().expect("jobs lock").get(id)?.run.clone()
     }
 
     fn build_request(
@@ -368,24 +412,45 @@ impl Job {
         let _ = self.out.send(msg);
     }
 
-    async fn run(self) {
-        let permit = match self.slots.clone().try_acquire_owned() {
-            Ok(p) => Some(p),
-            Err(_) => {
-                self.send(Outgoing::Queued { id: self.id.clone() });
-                tokio::select! {
-                    p = self.slots.clone().acquire_owned() => p.ok(),
-                    _ = self.run.wake.cancelled() => None,
+    async fn run(mut self) {
+        loop {
+            let permit = match self.slots.clone().try_acquire_owned() {
+                Ok(p) => Some(p),
+                Err(_) => {
+                    self.send(Outgoing::Queued { id: self.id.clone() });
+                    tokio::select! {
+                        p = self.slots.clone().acquire_owned() => p.ok(),
+                        _ = self.run.wake.cancelled() => None,
+                    }
                 }
+            };
+            let result = match permit {
+                Some(_permit) => self.download().await,
+                // Stopped while queued: the engine never ran.
+                None if self.run.is_cancel() => Err(Error::Cancelled),
+                None => Err(Error::Paused),
+            };
+            if matches!(result, Err(Error::Paused)) && self.take_restart() {
+                continue;
             }
+            return self.finish(result);
+        }
+    }
+
+    /// After a pause made only to change the speed limit: arms a fresh
+    /// control and the updated request, and says to go again.
+    fn take_restart(&mut self) -> bool {
+        let mut jobs = self.jobs.lock().expect("jobs lock");
+        let Some(e) = jobs.get_mut(&self.id) else {
+            return false;
         };
-        let result = match permit {
-            Some(_permit) => self.download().await,
-            // Stopped while queued: the engine never ran.
-            None if self.run.is_cancel() => Err(Error::Cancelled),
-            None => Err(Error::Paused),
-        };
-        self.finish(result);
+        if !std::mem::take(&mut e.restart) {
+            return false;
+        }
+        self.run = Running::new();
+        e.run = Some(self.run.clone());
+        self.req = e.req.clone();
+        true
     }
 
     async fn download(&self) -> rdm_core::Result<PathBuf> {
@@ -421,6 +486,7 @@ impl Job {
                     file_name,
                     total,
                     resumed_from,
+                    rate_limit: limit_out(self.req.rate_limit),
                 });
             }
             Event::Progress(p) => {
@@ -479,6 +545,7 @@ impl Job {
             Err(Error::Paused) => {
                 if let Some(e) = jobs.get_mut(&id) {
                     e.run = None;
+                    e.restart = false;
                 }
                 Outgoing::Paused { id, downloaded }
             }

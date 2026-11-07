@@ -10,14 +10,34 @@
     <strong>rdm</strong>
     <span id="status" class="status"></span>
   </header>
-  <label class="toggle">
-    <input type="checkbox" id="capture">
-    Take over browser downloads
-  </label>
   <p id="hint" class="hint" hidden></p>
+
+  <form id="send" class="send" autocomplete="off">
+    <input id="url" type="url" placeholder="Paste a download link" required>
+    <div class="send-row">
+      <select id="speed" title="Speed for this download"></select>
+      <input id="custom" type="text" placeholder="e.g. 750K or 3M" hidden>
+      <button id="go" type="submit">Download</button>
+    </div>
+    <div id="send-msg" class="err" hidden></div>
+  </form>
+
+  <div class="settings">
+    <label class="toggle">
+      <input type="checkbox" id="capture">
+      Take over browser downloads
+    </label>
+    <label class="default-speed">
+      Default speed
+      <select id="default-speed" title="Used for downloads taken over from the browser and the right-click menu"></select>
+    </label>
+    <input id="default-custom" type="text" placeholder="e.g. 750K or 3M" hidden>
+  </div>
+
   <ul id="jobs"></ul>
-  <p id="empty" class="hint">No downloads yet. Right-click a link and choose <em>Download with rdm</em>, or just download something.</p>
+  <p id="empty" class="hint">No downloads yet. Paste a link above, right-click a link and choose <em>Download with rdm</em>, or just download something.</p>
   <footer>
+    <a id="setup" href="setup.html" target="_blank">Setup</a>
     <button id="clear" type="button">Clear finished</button>
   </footer>
   <script src="popup.js" type="module"></script>

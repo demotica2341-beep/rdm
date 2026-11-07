@@ -1,0 +1,153 @@
+<#
+.SYNOPSIS
+  Installs rdm for the current user: builds it, copies the programs to
+  %LOCALAPPDATA%\rdm\bin, adds that folder to PATH, and connects the
+  browser extension. No admin rights needed.
+
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File .\install.ps1
+  Or double-click install.cmd.
+
+.PARAMETER NoBuild
+  Use the programs already in target\release instead of building.
+
+.PARAMETER Uninstall
+  Removes the browser registration, the programs and the PATH entry.
+  Downloads, the download list and settings are kept.
+#>
+param(
+    [switch]$NoBuild,
+    [switch]$Uninstall
+)
+
+$ErrorActionPreference = 'Stop'
+$root = $PSScriptRoot
+$bin = Join-Path $env:LOCALAPPDATA 'rdm\bin'
+$programs = @('rdm.exe', 'rdm-host.exe')
+
+function Step($text) { Write-Host "==> $text" -ForegroundColor Cyan }
+function Done($text) { Write-Host "    $text" -ForegroundColor Green }
+function Note($text) { Write-Host "    $text" }
+
+# PATH is changed by adding or removing one entry. It is never rewritten
+# from this session's copy, which would drop entries added elsewhere.
+function Get-UserPathParts {
+    $raw = [Environment]::GetEnvironmentVariable('Path', 'User')
+    if (-not $raw) { return @() }
+    return @($raw -split ';' | Where-Object { $_ -ne '' })
+}
+
+function Add-UserPath($dir) {
+    $parts = Get-UserPathParts
+    if ($parts | Where-Object { $_.TrimEnd('\') -ieq $dir.TrimEnd('\') }) {
+        Done "$dir is already on your PATH"
+        return
+    }
+    [Environment]::SetEnvironmentVariable('Path', (($parts + $dir) -join ';'), 'User')
+    Done "added $dir to your PATH (open a new terminal to use it)"
+}
+
+function Remove-UserPath($dir) {
+    $parts = Get-UserPathParts
+    $kept = @($parts | Where-Object { $_.TrimEnd('\') -ine $dir.TrimEnd('\') })
+    if ($kept.Count -ne $parts.Count) {
+        [Environment]::SetEnvironmentVariable('Path', ($kept -join ';'), 'User')
+        Done "removed $dir from your PATH"
+    }
+}
+
+if ($Uninstall) {
+    Step 'Removing rdm'
+    $hostExe = Join-Path $bin 'rdm-host.exe'
+    if (Test-Path $hostExe) { & $hostExe uninstall | ForEach-Object { Note $_ } }
+    Remove-UserPath $bin
+    if (Test-Path $bin) {
+        Remove-Item $bin -Recurse -Force -ErrorAction SilentlyContinue
+        if (Test-Path $bin) { Note "Close your browser and delete $bin by hand." } else { Done "deleted $bin" }
+    }
+    Note 'Remove the extension in chrome://extensions. Your downloads and settings are kept.'
+    exit 0
+}
+
+# ---- build -----------------------------------------------------------------
+
+if (-not $NoBuild) {
+    Step 'Building rdm (the first build takes a few minutes)'
+    $cargo = (Get-Command cargo -ErrorAction SilentlyContinue).Source
+    if (-not $cargo) {
+        $guess = Join-Path $env:USERPROFILE '.cargo\bin\cargo.exe'
+        if (Test-Path $guess) {
+            $cargo = $guess
+            Note "cargo isn't on your PATH; using $guess"
+            Add-UserPath (Split-Path $guess)
+        }
+    }
+    if (-not $cargo) {
+        Write-Host ''
+        Write-Host 'Rust is not installed. Get it from https://rustup.rs, then run this again.' -ForegroundColor Yellow
+        exit 1
+    }
+    # If the browser was set up to run rdm-host.exe from target\release, it
+    # may be running now, and Windows won't let cargo replace a running
+    # program. It can be renamed, though: move it aside and build.
+    $built = Join-Path $root 'target\release\rdm-host.exe'
+    if (Test-Path $built) {
+        try {
+            [IO.File]::Open($built, 'Open', 'ReadWrite', 'None').Close()
+        } catch {
+            Remove-Item "$built.old" -Force -ErrorAction SilentlyContinue
+            Rename-Item $built 'rdm-host.exe.old' -Force
+            Note 'rdm-host.exe in target\release was in use by the browser; moved it aside'
+        }
+    }
+    & $cargo build --release --manifest-path (Join-Path $root 'Cargo.toml')
+    if ($LASTEXITCODE -ne 0) { throw 'The build failed; see the messages above.' }
+    Done 'built'
+}
+
+# ---- copy ------------------------------------------------------------------
+
+Step "Copying the programs to $bin"
+New-Item -ItemType Directory -Force $bin | Out-Null
+foreach ($p in $programs) {
+    $src = Join-Path $root "target\release\$p"
+    if (-not (Test-Path $src)) { throw "$src is missing. Run without -NoBuild." }
+    $dst = Join-Path $bin $p
+    try {
+        Copy-Item $src $dst -Force
+    } catch {
+        # The browser may be running the old rdm-host.exe. Windows lets a
+        # running program be renamed, so move it aside and copy again.
+        $old = "$dst.old"
+        Remove-Item $old -Force -ErrorAction SilentlyContinue
+        Rename-Item $dst (Split-Path $old -Leaf) -Force
+        Copy-Item $src $dst -Force
+        Note "$p was in use; the browser switches to the new one on its next start"
+    }
+    Done $p
+}
+Get-ChildItem $bin -Filter '*.old' -ErrorAction SilentlyContinue |
+    ForEach-Object { Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue }
+
+Add-UserPath $bin
+
+# ---- connect the browser ---------------------------------------------------
+
+Step 'Connecting the browser extension'
+& (Join-Path $bin 'rdm-host.exe') install | ForEach-Object { Note $_ }
+if ($LASTEXITCODE -ne 0) { throw 'rdm-host install failed; see the messages above.' }
+
+$ext = Join-Path $root 'extension'
+Write-Host ''
+Write-Host 'Almost done. Load the extension once:' -ForegroundColor Cyan
+Note '1. Open chrome://extensions (Edge: edge://extensions, Brave: brave://extensions).'
+Note '2. Turn on Developer mode.'
+Note "3. Click 'Load unpacked' and choose: $ext"
+Note "   (If you loaded it before, click its reload button instead.)"
+Note '4. A setup page opens and turns green when everything is connected.'
+Write-Host ''
+Note "From a new terminal: 'rdm' opens the download manager, 'rdm <link>' downloads."
+Note 'To remove everything later: .\install.ps1 -Uninstall'
+
+# Show the folder to pick in 'Load unpacked'.
+try { Start-Process explorer.exe $ext } catch { }

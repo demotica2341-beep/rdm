@@ -26,7 +26,15 @@ pub enum Incoming {
         /// `name=value; name2=value2` for the URL's origin.
         cookies: Option<String>,
         user_agent: Option<String>,
+        /// Speed limit for this download in bytes per second. `null` or
+        /// missing means full speed (the host's own `rateLimit` still caps
+        /// all downloads together).
+        rate_limit: Option<u64>,
     },
+    /// Changes the speed limit of a download. A running download continues
+    /// at the new speed after a brief reconnect; a stopped one uses it when
+    /// resumed. `null` means full speed.
+    SetLimit { id: String, rate_limit: Option<u64> },
     /// Stops a download and keeps its partial data.
     Pause { id: String },
     /// Starts a download paused in this session again.
@@ -53,6 +61,13 @@ pub enum Outgoing {
         file_name: String,
         total: Option<u64>,
         resumed_from: u64,
+        /// The download's speed limit, bytes per second, or `null`.
+        rate_limit: Option<u64>,
+    },
+    /// The speed limit of a download changed.
+    Limit {
+        id: String,
+        rate_limit: Option<u64>,
     },
     Progress {
         id: String,
@@ -111,6 +126,29 @@ mod tests {
                 referrer: None,
                 cookies: Some("s=1".into()),
                 user_agent: None,
+                rate_limit: None,
+            }
+        );
+    }
+
+    #[test]
+    fn parses_speed_limits() {
+        let m: Incoming =
+            serde_json::from_str(r#"{"type":"download","id":"a","url":"https://x/y","rateLimit":2097152}"#)
+                .unwrap();
+        assert!(matches!(
+            m,
+            Incoming::Download {
+                rate_limit: Some(2097152),
+                ..
+            }
+        ));
+        let m: Incoming = serde_json::from_str(r#"{"type":"setLimit","id":"a","rateLimit":null}"#).unwrap();
+        assert_eq!(
+            m,
+            Incoming::SetLimit {
+                id: "a".into(),
+                rate_limit: None
             }
         );
     }

@@ -3,22 +3,39 @@
   --muted: #6b7280;
   --bar: #2563eb;
   --bad: #dc2626;
+  --good: #16a34a;
   --line: rgba(127, 127, 127, 0.25);
   font: 13px/1.4 system-ui, sans-serif;
 }
-body { width: 380px; margin: 0; padding: 10px 12px; }
-header { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 8px; }
-.status { font-size: 12px; color: var(--muted); }
+body { width: 400px; margin: 0; padding: 10px 12px; }
+header { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 8px; }
+.status { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .status.bad { color: var(--bad); }
-.toggle { display: flex; gap: 6px; align-items: center; margin-bottom: 8px; }
 .hint { color: var(--muted); font-size: 12px; margin: 6px 0; }
 .hint code { user-select: all; }
-ul { list-style: none; margin: 0; padding: 0; max-height: 420px; overflow-y: auto; }
+
+.send { display: grid; gap: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 8px; }
+.send input[type="url"] { width: 100%; box-sizing: border-box; padding: 5px 7px; font: inherit; }
+.send-row { display: flex; gap: 6px; }
+.send-row select { flex: 1; }
+.send-row input { width: 110px; font: inherit; }
+.send-row button { font-weight: 600; }
+
+.settings { display: grid; gap: 4px; margin-bottom: 4px; }
+.toggle, .default-speed { display: flex; gap: 6px; align-items: center; }
+.default-speed select { margin-left: auto; }
+#default-custom { justify-self: end; width: 110px; font: inherit; }
+
+ul { list-style: none; margin: 0; padding: 0; max-height: 380px; overflow-y: auto; }
 li { padding: 8px 0; border-top: 1px solid var(--line); }
 .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .meta { color: var(--muted); font-size: 12px; }
 .err { color: var(--bad); font-size: 12px; word-break: break-word; }
+.ok { color: var(--good); font-size: 12px; }
 progress { width: 100%; height: 6px; accent-color: var(--bar); }
-.row { display: flex; gap: 6px; margin-top: 4px; }
+.row { display: flex; gap: 6px; margin-top: 4px; align-items: center; }
+.job-speed { margin-left: auto; font-size: 12px; }
+.job-custom { width: 70px; font-size: 12px; }
 button { font: inherit; font-size: 12px; padding: 2px 8px; cursor: pointer; }
-footer { margin-top: 8px; text-align: right; }
+footer { margin-top: 8px; display: flex; justify-content: space-between; align-items: center; }
+footer a { font-size: 12px; }

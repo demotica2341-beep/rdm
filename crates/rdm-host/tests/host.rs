@@ -117,6 +117,94 @@ fn slow() -> Behavior {
     }
 }
 
+/// Bytes reported in the latest progress message for `id`, after `secs`.
+async fn progress_after(b: &mut Browser, id: &str, secs: f64) -> u64 {
+    let end = tokio::time::Instant::now() + Duration::from_secs_f64(secs);
+    let mut last = 0;
+    while tokio::time::Instant::now() < end {
+        if let Ok(Outgoing::Progress {
+            id: i, downloaded, ..
+        }) = tokio::time::timeout_at(end, b.recv()).await.map_err(|_| ())
+            && i == id
+        {
+            last = downloaded;
+        }
+    }
+    last
+}
+
+#[tokio::test]
+async fn speed_limit_is_applied_and_can_be_changed_while_running() {
+    let srv = TestServer::start(Behavior::sized(8 << 20)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut b = Browser::connect(cfg(dir.path()));
+    b.send(json!({"type": "download", "id": "s", "url": srv.file_url(), "rateLimit": 256 << 10}))
+        .await;
+    match b.until(|m| matches!(m, Outgoing::Started { .. })).await {
+        Outgoing::Started { rate_limit, .. } => assert_eq!(rate_limit, Some(256 << 10)),
+        m => panic!("{m:?}"),
+    }
+    // An unthrottled local server would finish 8 MiB at once; the limit
+    // keeps it well under 2 MiB after 1.5 s (allowing for a burst).
+    let early = progress_after(&mut b, "s", 1.5).await;
+    assert!(early < 2 << 20, "limit not applied: {early} bytes in 1.5 s");
+
+    // Lift the limit while it runs: it continues from where it was.
+    b.send(json!({"type": "setLimit", "id": "s", "rateLimit": null}))
+        .await;
+    match b.until(|m| matches!(m, Outgoing::Limit { .. })).await {
+        Outgoing::Limit { rate_limit, .. } => assert_eq!(rate_limit, None),
+        m => panic!("{m:?}"),
+    }
+    match b.until(|m| matches!(m, Outgoing::Started { .. })).await {
+        Outgoing::Started {
+            rate_limit,
+            resumed_from,
+            ..
+        } => {
+            assert_eq!(rate_limit, None);
+            assert!(resumed_from > 0, "should continue, not restart");
+        }
+        m => panic!("{m:?}"),
+    }
+    match b.outcome("s").await {
+        Outgoing::Finished { path, .. } => assert_eq!(sha_file(Path::new(&path)), srv.sha256()),
+        m => panic!("{m:?}"),
+    }
+    b.disconnect().await;
+}
+
+#[tokio::test]
+async fn pause_after_a_speed_change_stays_paused() {
+    let srv = TestServer::start(slow()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut b = Browser::connect(cfg(dir.path()));
+    b.send(json!({"type": "download", "id": "p", "url": srv.file_url()}))
+        .await;
+    b.until(|m| matches!(m, Outgoing::Progress { .. })).await;
+    b.send(json!({"type": "setLimit", "id": "p", "rateLimit": 1 << 20}))
+        .await;
+    b.send(json!({"type": "pause", "id": "p"})).await;
+    assert!(matches!(b.outcome("p").await, Outgoing::Paused { .. }));
+    // Nothing starts again by itself.
+    let next = tokio::time::timeout(Duration::from_millis(800), async {
+        loop {
+            if let m @ Outgoing::Started { .. } = b.recv().await {
+                return m;
+            }
+        }
+    })
+    .await;
+    assert!(next.is_err(), "restarted after an explicit pause: {next:?}");
+    // The new limit is kept for when it resumes.
+    b.send(json!({"type": "resume", "id": "p"})).await;
+    match b.until(|m| matches!(m, Outgoing::Started { .. })).await {
+        Outgoing::Started { rate_limit, .. } => assert_eq!(rate_limit, Some(1 << 20)),
+        m => panic!("{m:?}"),
+    }
+    b.disconnect().await;
+}
+
 #[tokio::test]
 async fn ping_reports_version_and_folder() {
     let dir = tempfile::tempdir().unwrap();

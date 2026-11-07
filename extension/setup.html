@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Set up rdm</title>
+  <link rel="stylesheet" href="setup.css">
+</head>
+<body>
+  <main>
+    <h1>Set up rdm</h1>
+    <p class="lead">The extension hands your downloads to the rdm engine on this PC. The engine is a
+      separate program, so it needs to be installed once.</p>
+
+    <section id="state" class="card">
+      <div id="state-title" class="state-title">Checking…</div>
+      <div id="state-detail" class="muted"></div>
+    </section>
+
+    <section id="steps">
+      <h2><span class="num">1</span> Install the engine</h2>
+      <p>In the rdm folder, double-click <code>install.cmd</code>. It builds rdm, copies it to
+        <code>%LOCALAPPDATA%\rdm\bin</code>, adds that folder to your PATH and connects it to
+        Chrome, Edge, Brave and Chromium. No admin rights needed.</p>
+      <p class="muted">Or run this in PowerShell, in the rdm folder:</p>
+      <div class="copy">
+        <code id="cmd">powershell -ExecutionPolicy Bypass -File .\install.ps1</code>
+        <button type="button" data-copy="cmd">Copy</button>
+      </div>
+      <p class="muted">It needs Rust to build rdm. If it's missing, the installer says where to get it
+        (<a href="https://rustup.rs" target="_blank" rel="noopener">rustup.rs</a>).</p>
+
+      <div id="other-id" hidden>
+        <h2><span class="num">!</span> This copy has a different ID</h2>
+        <p>The engine only accepts the extension ID it was installed for. Run this once, then check again:</p>
+        <div class="copy">
+          <code id="id-cmd"></code>
+          <button type="button" data-copy="id-cmd">Copy</button>
+        </div>
+      </div>
+
+      <h2><span class="num">2</span> Come back here</h2>
+      <p>This page checks every few seconds and turns green when the engine answers.
+        <button id="check" type="button">Check now</button></p>
+    </section>
+
+    <section id="done" hidden>
+      <h2>You're set</h2>
+      <ul>
+        <li>Downloads you start in the browser now go to rdm. Untick <em>Take over browser downloads</em>
+          in the toolbar popup to turn that off.</li>
+        <li>Right-click a link and choose <strong>Download with rdm</strong>, then a speed.</li>
+        <li>Or click the rdm toolbar icon, paste a link, pick a speed and press <strong>Download</strong>.</li>
+        <li>Change the speed of a running download from its list entry in the popup.</li>
+      </ul>
+      <p class="muted">Tip: pin rdm to the toolbar with the puzzle-piece icon.</p>
+    </section>
+  </main>
+  <script src="setup.js" type="module"></script>
+</body>
+</html>

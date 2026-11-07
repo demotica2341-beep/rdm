@@ -6,6 +6,8 @@
 // Job list lives in chrome.storage.local so the popup can render it and it
 // survives restarts. The host owns the real state; this is a mirror.
 
+import { PRESETS, speedLabel } from "./speeds.js";
+
 const HOST = "com.rdm.host";
 const ACTIVE = new Set(["queued", "downloading", "starting"]);
 
@@ -43,8 +45,8 @@ function patch(id, fields) {
 }
 
 async function settings() {
-  const { capture } = await chrome.storage.local.get("capture");
-  return { capture: capture !== false };
+  const { capture, defaultLimit } = await chrome.storage.local.get(["capture", "defaultLimit"]);
+  return { capture: capture !== false, defaultLimit: defaultLimit || null };
 }
 
 function updateBadge(jobs) {
@@ -114,8 +116,12 @@ function onHostMessage(m) {
         fileName: m.fileName,
         total: m.total,
         downloaded: m.resumedFrom,
+        rateLimit: m.rateLimit ?? null,
         error: null,
       });
+      break;
+    case "limit":
+      patch(id, { rateLimit: m.rateLimit ?? null });
       break;
     case "progress":
       patch(id, {
@@ -167,10 +173,15 @@ function isWebUrl(u) {
   return typeof u === "string" && /^https?:\/\//i.test(u);
 }
 
-/** Sends a download to the host and records it. Returns false if no host. */
-async function handOff({ id, url, fileName, referrer }) {
+/**
+ * Sends a download to the host and records it. Returns false if no host.
+ * `rateLimit` is bytes per second; null is full speed, undefined is the
+ * default speed from the popup.
+ */
+async function handOff({ id, url, fileName, referrer, rateLimit }) {
   if (!port || !hostInfo || !isWebUrl(url)) return false;
   id = id || crypto.randomUUID();
+  if (rateLimit === undefined) rateLimit = (await settings()).defaultLimit;
   const msg = {
     type: "download",
     id,
@@ -179,6 +190,7 @@ async function handOff({ id, url, fileName, referrer }) {
     referrer: isWebUrl(referrer) ? referrer : null,
     cookies: (await cookieHeader(url)) || null,
     userAgent: navigator.userAgent,
+    rateLimit: rateLimit || null,
   };
   await updateJobs((jobs) => {
     jobs[id] = Object.assign(jobs[id] || { downloaded: 0, total: null }, {
@@ -186,6 +198,7 @@ async function handOff({ id, url, fileName, referrer }) {
       url,
       referrer: msg.referrer,
       fileName: jobs[id]?.fileName || fileName || url.split(/[?#]/)[0].split("/").pop() || url,
+      rateLimit: msg.rateLimit,
       status: "starting",
       error: null,
       added: jobs[id]?.added || Date.now(),
@@ -226,19 +239,50 @@ chrome.downloads.onCreated.addListener(async (item) => {
 
 // ---- context menu --------------------------------------------------------
 
-chrome.runtime.onInstalled.addListener(() => {
+// Right-click a link: Download with rdm ▸ (default speed) / Full speed / 5 MiB/s …
+const MENU_CONTEXTS = ["link", "video", "audio", "image"];
+
+async function buildMenu() {
+  await chrome.contextMenus.removeAll();
+  const { defaultLimit } = await settings();
+  chrome.contextMenus.create({ id: "rdm", title: "Download with rdm", contexts: MENU_CONTEXTS });
   chrome.contextMenus.create({
-    id: "rdm-download",
-    title: "Download with rdm",
-    contexts: ["link", "video", "audio", "image"],
+    id: "rdm:default",
+    parentId: "rdm",
+    title: `Download (${speedLabel(defaultLimit)})`,
+    contexts: MENU_CONTEXTS,
   });
+  chrome.contextMenus.create({ id: "rdm:sep", parentId: "rdm", type: "separator", contexts: MENU_CONTEXTS });
+  for (const p of PRESETS) {
+    chrome.contextMenus.create({
+      id: `rdm:${p.value ?? "full"}`,
+      parentId: "rdm",
+      title: p.value ? `Limit to ${p.label}` : "At full speed",
+      contexts: MENU_CONTEXTS,
+    });
+  }
+}
+
+chrome.runtime.onInstalled.addListener((details) => {
+  buildMenu();
+  // First install: show what is needed to connect the engine.
+  if (details.reason === "install") chrome.tabs.create({ url: "setup.html" });
+});
+chrome.runtime.onStartup.addListener(buildMenu);
+chrome.storage.onChanged.addListener((changes, area) => {
+  // The first entry names the default speed.
+  if (area === "local" && changes.defaultLimit) buildMenu();
 });
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
-  if (info.menuItemId !== "rdm-download") return;
+  const id = String(info.menuItemId);
+  if (!id.startsWith("rdm:")) return;
+  const which = id.slice(4);
+  const rateLimit = which === "default" ? undefined : which === "full" ? null : Number(which);
   handOff({
     url: info.linkUrl || info.srcUrl,
     referrer: info.pageUrl || tab?.url,
+    rateLimit,
   });
 });
 
@@ -250,12 +294,36 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     const jobs = await getJobs();
     const j = msg.id ? jobs[msg.id] : null;
     switch (msg.cmd) {
+      case "send": {
+        // A link pasted into the popup, with the speed chosen there.
+        if (!isWebUrl(msg.url)) return reply({ ok: false, error: "The link must start with http:// or https://" });
+        if (!port || !hostInfo) return reply({ ok: false, error: "The rdm engine isn't connected." });
+        const ok = await handOff({ url: msg.url, rateLimit: msg.rateLimit ?? null });
+        return reply(ok ? { ok: true } : { ok: false, error: "Couldn't reach the rdm engine." });
+      }
+      case "setLimit":
+        if (!j) break;
+        await patch(j.id, { rateLimit: msg.rateLimit ?? null });
+        // Running or paused in this host session: the host applies it now.
+        // Otherwise it is used the next time the download is resumed.
+        if (ACTIVE.has(j.status) || j.status === "paused") {
+          send({ type: "setLimit", id: j.id, rateLimit: msg.rateLimit ?? null });
+        }
+        break;
       case "pause":
         if (j) send({ type: "pause", id: j.id });
         break;
       case "resume":
         // A full request works across host sessions and refreshes cookies.
-        if (j) await handOff({ id: j.id, url: j.url, fileName: j.fileName, referrer: j.referrer });
+        if (j) {
+          await handOff({
+            id: j.id,
+            url: j.url,
+            fileName: j.fileName,
+            referrer: j.referrer,
+            rateLimit: j.rateLimit ?? null,
+          });
+        }
         break;
       case "cancel":
         if (!j) break;
