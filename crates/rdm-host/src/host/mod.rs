@@ -5,6 +5,10 @@
 //! browser closes the pipe, every running download is paused (its state file
 //! is saved) so the next session can resume it.
 
+mod job;
+
+use job::{Job, discard};
+
 use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -72,9 +76,6 @@ struct Entry {
     file_name: Option<String>,
     downloaded: u64,
     run: Option<Running>,
-    /// The speed limit changed while running: the job was paused to apply
-    /// it and starts again by itself.
-    restart: bool,
     /// Its number in the shared download list, which is how the rdm
     /// manager refers to it in control requests.
     lib_id: Option<u64>,
@@ -259,9 +260,7 @@ where
     }
 
     tracing::info!("browser disconnected; pausing downloads");
-    for e in s.jobs.lock().expect("jobs lock").values_mut() {
-        // Shutting down: a pending speed change must not start it again.
-        e.restart = false;
+    for e in s.jobs.lock().expect("jobs lock").values() {
         if let Some(r) = &e.run {
             r.pause();
         }
@@ -419,7 +418,6 @@ impl Session {
                     file_name: None,
                     downloaded: 0,
                     run: None,
-                    restart: false,
                     lib_id: None,
                 });
                 entry.req = req;
@@ -435,10 +433,8 @@ impl Session {
                 e.req.rate_limit = limit(rate_limit);
                 let new = limit_out(e.req.rate_limit);
                 if let Some(r) = &e.run {
-                    // The engine fixes a job's limit when it starts, so pause
-                    // and continue at once. Saved progress makes it quick.
-                    e.restart = true;
-                    r.pause();
+                    // Takes effect at once; every connection stays open.
+                    r.control.set_rate_limit(e.req.rate_limit);
                 }
                 drop(jobs);
                 self.send(Outgoing::Limit { id, rate_limit: new });
@@ -446,15 +442,7 @@ impl Session {
             Incoming::Pause { id } => {
                 let mut jobs = self.jobs.lock().expect("jobs lock");
                 match jobs.get_mut(&id) {
-                    Some(Entry {
-                        run: Some(r),
-                        restart,
-                        ..
-                    }) => {
-                        // A real pause wins over a pending speed change.
-                        *restart = false;
-                        r.pause();
-                    }
+                    Some(Entry { run: Some(r), .. }) => r.pause(),
                     _ => {
                         drop(jobs);
                         self.error(Some(&id), "not running");
@@ -604,255 +592,5 @@ impl Session {
                     && e.file_name.as_deref() == Some(name))
             })
         });
-    }
-}
-
-/// Deletes `name.part` and `name.part.rdm` in `dir`. `name` must already be a
-/// plain, sanitized file name; anything else is ignored.
-fn discard(dir: &std::path::Path, name: &str) {
-    if rdm_core::sink::sanitize_filename(name) != name {
-        tracing::warn!("refusing to discard an unsafe file name");
-        return;
-    }
-    let Ok(dir) = rdm_core::sink::canonical_dir(dir) else {
-        return;
-    };
-    let Ok(path) = rdm_core::sink::path_in_dir(&dir, name) else {
-        return;
-    };
-    let part = rdm_core::sink::part_path(&path);
-    for p in [rdm_core::state::state_path(&part), part] {
-        if let Err(e) = std::fs::remove_file(&p)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(error = %e, "could not delete partial file");
-        }
-    }
-}
-
-/// One run of one download, from queue to a final message.
-struct Job {
-    id: String,
-    req: Request,
-    run: Running,
-    dl: Downloader,
-    out: Out,
-    jobs: Jobs,
-    slots: Arc<Semaphore>,
-    lib: Option<Library>,
-    /// This run's entry in the shared download list, held while it runs.
-    tracker: Option<Tracker>,
-}
-
-impl Job {
-    fn send(&self, msg: Outgoing) {
-        let _ = self.out.send(msg);
-    }
-
-    /// Records the download in the shared list, so the rdm TUI shows it.
-    /// Returns false if another rdm window is running the same download.
-    fn track(&mut self) -> bool {
-        let Some(lib) = &self.lib else { return true };
-        let dir = std::path::absolute(&self.req.dest_dir).unwrap_or_else(|_| self.req.dest_dir.clone());
-        let options = Options {
-            limit: self.req.rate_limit.map(NonZeroU32::get),
-            ..Options::default()
-        };
-        match Tracker::begin_from(
-            lib,
-            Source::Browser,
-            &self.req.url,
-            &dir,
-            self.req.file_name.as_deref(),
-            options,
-        ) {
-            Ok(t) => {
-                if let Some(e) = self.jobs.lock().expect("jobs lock").get_mut(&self.id) {
-                    e.lib_id = Some(t.id);
-                }
-                self.tracker = Some(t);
-                true
-            }
-            Err(e) if e.is::<Busy>() => false,
-            Err(e) => {
-                tracing::warn!(error = %e, "could not record the download in the list");
-                true
-            }
-        }
-    }
-
-    async fn run(mut self) {
-        if !self.track() {
-            if let Some(e) = self.jobs.lock().expect("jobs lock").get_mut(&self.id) {
-                e.run = None;
-            }
-            // Two jobs on one partial file would corrupt it.
-            return self.send(Outgoing::Failed {
-                id: self.id.clone(),
-                error: "this file is already downloading (in the browser or an rdm window)".into(),
-            });
-        }
-        loop {
-            let permit = match self.slots.clone().try_acquire_owned() {
-                Ok(p) => Some(p),
-                Err(_) => {
-                    self.send(Outgoing::Queued { id: self.id.clone() });
-                    tokio::select! {
-                        p = self.slots.clone().acquire_owned() => p.ok(),
-                        _ = self.run.wake.cancelled() => None,
-                    }
-                }
-            };
-            let result = match permit {
-                Some(_permit) => self.download().await,
-                // Stopped while queued: the engine never ran.
-                None if self.run.is_cancel() => Err(Error::Cancelled),
-                None => Err(Error::Paused),
-            };
-            if matches!(result, Err(Error::Paused)) && self.take_restart() {
-                continue;
-            }
-            return self.finish(result);
-        }
-    }
-
-    /// After a pause made only to change the speed limit: arms a fresh
-    /// control and the updated request, and says to go again.
-    fn take_restart(&mut self) -> bool {
-        let mut jobs = self.jobs.lock().expect("jobs lock");
-        let Some(e) = jobs.get_mut(&self.id) else {
-            return false;
-        };
-        if !std::mem::take(&mut e.restart) {
-            return false;
-        }
-        self.run = Running::new();
-        e.run = Some(self.run.clone());
-        self.req = e.req.clone();
-        true
-    }
-
-    async fn download(&self) -> rdm_core::Result<PathBuf> {
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let fwd = async {
-            while let Some(ev) = rx.recv().await {
-                self.on_event(ev);
-            }
-        };
-        let dl = self
-            .dl
-            .clone()
-            .download(self.req.clone(), Some(tx), self.run.control.clone());
-        let (res, ()) = tokio::join!(dl, fwd);
-        res
-    }
-
-    fn on_event(&self, ev: Event) {
-        let id = self.id.clone();
-        match ev {
-            Event::Started {
-                file_name,
-                total,
-                resumed_from,
-                ..
-            } => {
-                if let Some(e) = self.jobs.lock().expect("jobs lock").get_mut(&id) {
-                    e.file_name = Some(file_name.clone());
-                    e.downloaded = resumed_from;
-                }
-                if let Some(t) = &self.tracker
-                    && let Err(e) = t.started(&file_name, total)
-                {
-                    if e.is::<Busy>() {
-                        // The same file is running in an rdm window.
-                        self.run.control.pause();
-                    }
-                    tracing::warn!(error = %e, "download list");
-                }
-                self.send(Outgoing::Started {
-                    id,
-                    file_name,
-                    total,
-                    resumed_from,
-                    rate_limit: limit_out(self.req.rate_limit),
-                });
-            }
-            Event::Progress(p) => {
-                if let Some(e) = self.jobs.lock().expect("jobs lock").get_mut(&id) {
-                    e.downloaded = p.downloaded;
-                }
-                self.send(Outgoing::Progress {
-                    id,
-                    downloaded: p.downloaded,
-                    total: p.total,
-                    bytes_per_sec: p.bytes_per_sec,
-                    connections: p.connections,
-                });
-            }
-            Event::Finished { bytes, .. } => {
-                if let Some(e) = self.jobs.lock().expect("jobs lock").get_mut(&id) {
-                    e.downloaded = bytes;
-                }
-            }
-            Event::Paused { downloaded } => {
-                if let Some(e) = self.jobs.lock().expect("jobs lock").get_mut(&id) {
-                    e.downloaded = downloaded;
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// Sends exactly one final message and updates the table.
-    fn finish(mut self, result: rdm_core::Result<PathBuf>) {
-        if let Some(t) = self.tracker.take() {
-            t.finish(&result);
-        }
-        let id = self.id.clone();
-        let dir = self.req.dest_dir.clone();
-        let mut jobs = self.jobs.lock().expect("jobs lock");
-        let (downloaded, file_name) = jobs
-            .get(&id)
-            .map(|e| (e.downloaded, e.file_name.clone()))
-            .unwrap_or_default();
-        let msg = match result {
-            Ok(path) => {
-                jobs.remove(&id);
-                Outgoing::Finished {
-                    id,
-                    path: path.display().to_string(),
-                    bytes: downloaded,
-                }
-            }
-            Err(Error::Cancelled) => {
-                jobs.remove(&id);
-                drop(jobs);
-                // Queued jobs never reached the engine, which would have
-                // deleted these itself.
-                if let Some(name) = file_name {
-                    discard(&dir, &name);
-                }
-                return self.send(Outgoing::Cancelled { id });
-            }
-            Err(Error::Paused) => {
-                if let Some(e) = jobs.get_mut(&id) {
-                    e.run = None;
-                    e.restart = false;
-                }
-                Outgoing::Paused { id, downloaded }
-            }
-            Err(e) => {
-                // Kept so `resume` can retry it.
-                if let Some(e) = jobs.get_mut(&id) {
-                    e.run = None;
-                }
-                Outgoing::Failed {
-                    id,
-                    error: e.to_string(),
-                }
-            }
-        };
-        drop(jobs);
-        self.send(msg);
     }
 }

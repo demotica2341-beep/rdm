@@ -327,10 +327,6 @@ async fn the_rdm_manager_can_control_browser_downloads() {
         Outgoing::Limit { rate_limit, .. } => assert_eq!(rate_limit, Some(1 << 20)),
         m => panic!("{m:?}"),
     }
-    match b.until(|m| matches!(m, Outgoing::Started { .. })).await {
-        Outgoing::Started { rate_limit, .. } => assert_eq!(rate_limit, Some(1 << 20)),
-        m => panic!("{m:?}"),
-    }
 
     // Delete from the manager.
     lib.send_control(&Control::Cancel { id }).unwrap();
@@ -409,28 +405,33 @@ async fn speed_limit_is_applied_and_can_be_changed_while_running() {
     let early = progress_after(&mut b, "s", 1.5).await;
     assert!(early < 2 << 20, "limit not applied: {early} bytes in 1.5 s");
 
-    // Lift the limit while it runs: it continues from where it was.
+    // Lift the limit while it runs. The same job carries on at full speed:
+    // it is not paused and started again.
     b.send(json!({"type": "setLimit", "id": "s", "rateLimit": null}))
         .await;
     match b.until(|m| matches!(m, Outgoing::Limit { .. })).await {
         Outgoing::Limit { rate_limit, .. } => assert_eq!(rate_limit, None),
         m => panic!("{m:?}"),
     }
-    match b.until(|m| matches!(m, Outgoing::Started { .. })).await {
-        Outgoing::Started {
-            rate_limit,
-            resumed_from,
-            ..
-        } => {
-            assert_eq!(rate_limit, None);
-            assert!(resumed_from > 0, "should continue, not restart");
+    let lifted = tokio::time::Instant::now();
+    loop {
+        match b.recv().await {
+            Outgoing::Finished { path, .. } => {
+                assert_eq!(sha_file(Path::new(&path)), srv.sha256());
+                break;
+            }
+            m @ (Outgoing::Started { .. } | Outgoing::Paused { .. } | Outgoing::Failed { .. }) => {
+                panic!("a speed change must not restart the download: {m:?}")
+            }
+            _ => {}
         }
-        m => panic!("{m:?}"),
     }
-    match b.outcome("s").await {
-        Outgoing::Finished { path, .. } => assert_eq!(sha_file(Path::new(&path)), srv.sha256()),
-        m => panic!("{m:?}"),
-    }
+    // 8 MiB at the old 256 KiB/s would have taken half a minute.
+    assert!(
+        lifted.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        lifted.elapsed()
+    );
     b.disconnect().await;
 }
 
