@@ -28,8 +28,10 @@ async function render() {
   }
 
   // The engine allows one extension ID. A copy loaded with another ID needs it added.
+  // (Firefox has its own fixed ID, which the installer registers as well.)
   const id = chrome.runtime.id;
-  $("other-id").hidden = ok || id === DEFAULT_ID;
+  const firefox = chrome.runtime.getURL("").startsWith("moz-extension:");
+  $("other-id").hidden = ok || firefox || id === DEFAULT_ID;
   $("id-cmd").textContent = `rdm-host install --extension-id ${id}`;
 }
 

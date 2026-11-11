@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node popup.test.mjs"
+    "test": "node popup.test.mjs && node manifests.test.mjs && node posts.test.mjs"
   },
   "devDependencies": {
     "jsdom": "^24.1.3"

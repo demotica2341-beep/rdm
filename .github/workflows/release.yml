@@ -59,6 +59,10 @@ jobs:
           New-Item -ItemType Directory $dir, "$dir/docs" | Out-Null
           Copy-Item target/release/rdm.exe, target/release/rdm-host.exe, install.cmd, install.ps1, README.md, CHANGELOG.md, LICENSE-MIT, LICENSE-APACHE $dir
           Copy-Item extension $dir -Recurse
+          # The Firefox build: the same files with the Firefox manifest.
+          Copy-Item extension "$dir/extension-firefox" -Recurse
+          Move-Item "$dir/extension-firefox/manifest.firefox.json" "$dir/extension-firefox/manifest.json" -Force
+          Remove-Item "$dir/extension/manifest.firefox.json"
           Copy-Item docs/rdm-user-guide.pdf, docs/getting-started.md, docs/commands.md, docs/examples.md "$dir/docs"
           Compress-Archive $dir "$dir.zip"
           # The programs on their own, under fixed names, for `rdm update`.
@@ -72,6 +76,10 @@ jobs:
           mkdir -p "$dir/docs"
           cp target/release/rdm target/release/rdm-host README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "$dir"
           cp -r extension "$dir"
+          # The Firefox build: the same files with the Firefox manifest.
+          cp -r extension "$dir/extension-firefox"
+          mv "$dir/extension-firefox/manifest.firefox.json" "$dir/extension-firefox/manifest.json"
+          rm "$dir/extension/manifest.firefox.json"
           cp docs/rdm-user-guide.pdf docs/getting-started.md docs/commands.md docs/examples.md "$dir/docs"
           tar czf "$dir.tar.gz" "$dir"
           # The programs on their own, under fixed names, for `rdm update`.

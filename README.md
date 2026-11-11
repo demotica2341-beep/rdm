@@ -67,7 +67,7 @@ download whose window was closed shows as paused rather than as "downloading".
 
 ## Use it from the browser
 
-The extension catches downloads in Chrome, Edge, Brave or Chromium and hands
+The extension catches downloads in Chrome, Edge, Brave, Chromium or Firefox and hands
 them to the engine together with the page's cookies, so files behind a login
 download too.
 
@@ -85,6 +85,14 @@ download too.
 3. **Check.** A setup page opens on first install and turns green once the
    engine answers. The toolbar popup shows the engine version and download
    folder.
+4. **Firefox** (optional). Open `about:debugging`, click **This Firefox**,
+   then **Load Temporary Add-on**, and choose `manifest.json` in the folder
+   the installer names (`target\extension-firefox` from the source code,
+   `extension-firefox` in a release). Firefox only keeps an unsigned add-on
+   until it closes, so load it again next time; that goes away once the
+   add-on is published on addons.mozilla.org. For login cookies to reach rdm
+   in Firefox, allow the add-on *Access your data for all websites* under
+   its Permissions.
 
 The extension ID is `pknafknpfgklbjopbclhcoadpjdkpngi`, fixed by the key in
 the manifest; the connector only accepts that ID. To allow another, run
@@ -227,7 +235,7 @@ See [bench/RESULTS.md](bench/RESULTS.md) for recorded numbers.
 - The state file is JSON next to the download. It stores a hash of the URL,
   not the URL itself. SQLite is planned for the server.
 - CI runs on Linux and Windows. macOS is not tested.
-- The extension can't tell when a download came from a form `POST`. It
-  re-fetches with `GET`, which can return the wrong file. Untick *Take over
-  browser downloads* for such sites.
-- Firefox is not supported yet. Its extension and host manifests differ.
+- A download that answers a submitted form (`POST`) stays with the
+  browser: rdm can't repeat the form's data.
+- In Firefox the extension loads as a temporary add-on, which Firefox
+  removes when it closes, until it is published on addons.mozilla.org.

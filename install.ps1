@@ -75,10 +75,11 @@ if ($Uninstall) {
         Remove-Item $bin -Recurse -Force -ErrorAction SilentlyContinue
         if (Test-Path $bin) { Note "Close your browser and delete $bin by hand." } else { Done "deleted $bin" }
     }
-    $keptExt = Join-Path $env:LOCALAPPDATA 'rdm\extension'
-    if (Test-Path $keptExt) {
-        Remove-Item $keptExt -Recurse -Force -ErrorAction SilentlyContinue
-        Done "deleted $keptExt"
+    foreach ($keptExt in (Join-Path $env:LOCALAPPDATA 'rdm\extension'), (Join-Path $env:LOCALAPPDATA 'rdm\extension-firefox')) {
+        if (Test-Path $keptExt) {
+            Remove-Item $keptExt -Recurse -Force -ErrorAction SilentlyContinue
+            Done "deleted $keptExt"
+        }
     }
     Note 'Remove the extension in chrome://extensions. Your downloads and settings are kept.'
     exit 0
@@ -155,7 +156,21 @@ Step 'Connecting the browser extension'
 & (Join-Path $bin 'rdm-host.exe') install | ForEach-Object { Note $_ }
 if ($LASTEXITCODE -ne 0) { throw 'rdm-host install failed; see the messages above.' }
 
+# Firefox needs its own manifest: the same files with manifest.firefox.json
+# in place of manifest.json.
+function New-FirefoxExtension($from, $to) {
+    Remove-Item $to -Recurse -Force -ErrorAction SilentlyContinue
+    Copy-Item $from $to -Recurse -Force
+    Move-Item (Join-Path $to 'manifest.firefox.json') (Join-Path $to 'manifest.json') -Force
+}
+
 $ext = Join-Path $root 'extension'
+$extFirefox = Join-Path $root 'extension-firefox'
+if (-not (Test-Path $extFirefox)) {
+    # From the source code: build it next to the other build output.
+    $extFirefox = Join-Path $root 'target\extension-firefox'
+    New-FirefoxExtension $ext $extFirefox
+}
 if ($prebuilt) {
     # The browser loads an unpacked extension from where it sits. Keep a
     # copy next to the programs, so deleting the downloaded folder later
@@ -165,6 +180,10 @@ if ($prebuilt) {
     Copy-Item $ext $kept -Recurse -Force
     $ext = $kept
     Done "extension copied to $ext"
+    $keptFirefox = Join-Path $env:LOCALAPPDATA 'rdm\extension-firefox'
+    Remove-Item $keptFirefox -Recurse -Force -ErrorAction SilentlyContinue
+    Copy-Item $extFirefox $keptFirefox -Recurse -Force
+    $extFirefox = $keptFirefox
 }
 Write-Host ''
 Write-Host 'Almost done. Load the extension once:' -ForegroundColor Cyan
@@ -173,6 +192,10 @@ Note '2. Turn on Developer mode.'
 Note "3. Click 'Load unpacked' and choose: $ext"
 Note "   (If you loaded it before, click its reload button instead.)"
 Note '4. A setup page opens and turns green when everything is connected.'
+Write-Host ''
+Note 'Firefox: open about:debugging, click This Firefox, then Load Temporary Add-on,'
+Note "and choose manifest.json in: $extFirefox"
+Note '(Firefox removes a temporary add-on when it closes; load it again next time.)'
 Write-Host ''
 Note "From a new terminal: 'rdm' opens the download manager, 'rdm <link>' downloads."
 Note 'To remove everything later: .\install.ps1 -Uninstall'

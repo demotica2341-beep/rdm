@@ -219,6 +219,14 @@ rdm keeps the file only if the hash matches.
 3. **Check.** A setup page opens on first install and turns green once the
    engine answers. The toolbar popup shows the engine version and download
    folder.
+4. **Firefox** (optional). Open `about:debugging`, click **This Firefox**,
+   then **Load Temporary Add-on**, and choose `manifest.json` in the folder
+   the installer names (`target\extension-firefox` from the source code,
+   `extension-firefox` in a release). Firefox only keeps an unsigned add-on
+   until it closes, so load it again next time; that goes away once the
+   add-on is published on addons.mozilla.org. For login cookies to reach rdm
+   in Firefox, allow the add-on *Access your data for all websites* under
+   its Permissions.
 
 Using it:
 

@@ -167,7 +167,7 @@ cover_rows = [
     ["Version", "0.1.0"],
     ["Platform", "Windows 10/11 (Linux also supported)"],
     ["Programs", f"{c('rdm.exe')}, {c('rdm-host.exe')}, {c('rdm-testserver.exe')}, browser extension"],
-    ["Browsers", "Chrome, Edge, Brave, Chromium"],
+    ["Browsers", "Chrome, Edge, Brave, Chromium, Firefox"],
     ["Date", "November 2026"],
 ]
 t = Table([[Paragraph(f"<b>{a}</b>", small), Paragraph(b, small)] for a, b in cover_rows],
@@ -508,6 +508,9 @@ bullets([
     f"Click <b>Load unpacked</b> and choose the folder {c(r'D:\rdm\extension')}.",
     "A <b>Set up rdm</b> page opens. It checks every few seconds and turns green when the engine answers.",
     "Optional: click the puzzle-piece icon in the toolbar and pin <b>rdm</b>.",
+    f"<b>Firefox:</b> open {c('about:debugging')}, click <b>This Firefox</b>, then <b>Load Temporary "
+    f"Add-on</b>, and choose {c('manifest.json')} in the {c('extension-firefox')} folder the installer names. "
+    "Firefox keeps an unsigned add-on only until it closes, so load it again next time.",
 ])
 p(f"The toolbar popup then shows something like {c(r'engine 0.1.0 · saving to C:\Users\you\Downloads')}. "
   "If it says <b>engine not connected</b>, click <b>Open setup</b> in the popup, or see section 10.")
@@ -609,9 +612,12 @@ table(["Problem", "Fix"], [
     ["Download fails with <i>blocked by network policy</i>",
      f"The address is on your own network. Use {c('--allow-private')} (command line) or "
      f"{c('\"allowPrivate\": true')} (browser) if you trust it."],
+    ["A download stays in the browser although rdm is connected",
+     "It answers a form you submitted. rdm can't repeat the form's data, so the browser keeps it. "
+     "Private-window downloads and files a page generates itself stay in the browser too."],
     ["The saved file is a web page instead of the real file",
-     "That site creates the download from a form submission, which rdm can't repeat. Untick "
-     "<b>Take over browser downloads</b> and download it in the browser."],
+     "The site needs something rdm didn't send (usually a login). In Firefox, allow the add-on access to "
+     "all websites so it can pass your login on; otherwise untick <b>Take over browser downloads</b>."],
     ["<i>the link has expired or access was denied</i>",
      "The link expired. Your progress is kept: get a new link from the website and run the same command "
      "with it, or type <b>/link &lt;#&gt; &lt;new link&gt;</b> in the download manager."],
@@ -699,8 +705,8 @@ p(f"Then click <b>Remove</b> on the rdm card in {c('chrome://extensions')}. The 
   f"{c(r'%APPDATA%\rdm\host.json')} is kept; delete it if you want. To remove everything, delete the project folder.")
 H2("Known limitations")
 bullets([
-    "Downloads created by a form submission (POST) can't be taken over from the browser correctly.",
-    "Firefox is not supported yet.",
+    "Downloads that answer a submitted form (POST) stay with the browser.",
+    "In Firefox the extension is a temporary add-on until it is published on addons.mozilla.org.",
     "macOS is not tested.",
     "A server that can't send parts of a file gets one connection, and that download restarts from zero if interrupted.",
     "A server that doesn't report the file size can't be resumed after rdm exits.",

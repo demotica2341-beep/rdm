@@ -194,7 +194,7 @@ The browser starts `rdm-host` itself. You only run it to register it.
 
 | Command | Meaning |
 | --- | --- |
-| `rdm-host install` | Register for Chrome, Edge, Chromium and Brave (current user, no admin needed). Run again after moving the `.exe`. |
+| `rdm-host install` | Register for Chrome, Edge, Chromium, Brave and Firefox (current user, no admin needed). Run again after moving the `.exe`. |
 | `rdm-host install --extension-id <ID>` | Allow a different extension ID. Repeat the option to allow several. |
 | `rdm-host uninstall` | Remove the registration. |
 | `rdm-host --help` | Show help and the settings file location. |

@@ -6,6 +6,7 @@
 // Job list lives in chrome.storage.local so the popup can render it and it
 // survives restarts. The host owns the real state; this is a mirror.
 
+import { RecentPosts } from "./posts.js";
 import { PRESETS, speedLabel } from "./speeds.js";
 
 const HOST = "com.rdm.host";
@@ -250,6 +251,17 @@ function baseName(path) {
   return path ? path.split(/[\\/]/).pop() : "";
 }
 
+// Addresses requested with POST in the last minute. A download answering a
+// submitted form can't be repeated by rdm (it would send GET, without the
+// form's data), so those stay with the browser.
+const posts = new RecentPosts();
+chrome.webRequest?.onBeforeRequest.addListener(
+  (details) => {
+    if (details.method === "POST") posts.add(details.url);
+  },
+  { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame", "other"] },
+);
+
 chrome.downloads.onCreated.addListener(async (item) => {
   if (!(await settings()).capture) return;
   if (!port || !hostInfo) return; // no host: let the browser download it
@@ -257,6 +269,10 @@ chrome.downloads.onCreated.addListener(async (item) => {
   const url = item.finalUrl || item.url;
   if (!isWebUrl(url)) return; // blob:, data:, file: stay with the browser
   if (bypass.delete(item.url) || bypass.delete(url)) return;
+  if (posts.has(url)) {
+    notice("That download came from a form, so the browser is handling it.");
+    return;
+  }
   try {
     await chrome.downloads.cancel(item.id);
     await chrome.downloads.erase({ id: item.id });

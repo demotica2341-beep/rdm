@@ -33,6 +33,12 @@ Notable changes to rdm. Versions follow [semantic versioning](https://semver.org
   login cookies.
 - **`rdm update`** installs the latest release after checking its SHA-256
   sums, and the manager says when a newer version exists.
+- **Firefox.** `rdm-host install` registers with Firefox too, and the
+  extension has a Firefox build (`manifest.firefox.json`), loaded as a
+  temporary add-on for now.
+- **Form downloads stay in the browser.** A download that answers a
+  submitted form is no longer taken over, because rdm can't repeat the
+  form's data and used to fetch the wrong file.
 - **One-step install.** `install.cmd` builds rdm, installs it to
   `%LOCALAPPDATA%\rdm\bin`, adds it to PATH and connects the browser. A
   setup page in the extension shows whether the engine answers.
