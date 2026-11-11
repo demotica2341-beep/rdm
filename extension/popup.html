@@ -11,34 +11,51 @@
     <span id="status" class="status"></span>
   </header>
   <p id="hint" class="hint" hidden></p>
+  <p id="notice" class="notice" hidden></p>
 
   <form id="send" class="send" autocomplete="off">
     <input id="url" type="url" placeholder="Paste a download link" required>
     <div class="send-row">
       <select id="speed" title="Speed for this download"></select>
       <input id="custom" type="text" placeholder="e.g. 750K or 3M" hidden>
+    </div>
+    <div class="send-row">
+      <select id="send-dir" title="Folder for this download"></select>
       <button id="go" type="submit">Download</button>
     </div>
     <div id="send-msg" class="err" hidden></div>
   </form>
 
-  <div class="settings">
+  <details class="settings" id="settings">
+    <summary>Settings</summary>
     <label class="toggle">
       <input type="checkbox" id="capture">
       Take over browser downloads
     </label>
-    <label class="default-speed">
+    <label class="toggle">
+      <input type="checkbox" id="open-tui">
+      Open the rdm window when a download starts
+    </label>
+    <label class="line">
       Default speed
       <select id="default-speed" title="Used for downloads taken over from the browser and the right-click menu"></select>
     </label>
     <input id="default-custom" type="text" placeholder="e.g. 750K or 3M" hidden>
-  </div>
+    <div class="line">
+      <span>Download folder</span>
+      <button id="change-dir" type="button" title="Choose a folder in a Windows folder window">Change…</button>
+    </div>
+    <div id="dir" class="path"></div>
+  </details>
 
   <ul id="jobs"></ul>
   <p id="empty" class="hint">No downloads yet. Paste a link above, right-click a link and choose <em>Download with rdm</em>, or just download something.</p>
   <footer>
     <a id="setup" href="setup.html" target="_blank">Setup</a>
-    <button id="clear" type="button">Clear finished</button>
+    <span class="footer-right">
+      <button id="open-rdm" type="button" title="Show all downloads in the rdm window">Open rdm</button>
+      <button id="clear" type="button">Clear finished</button>
+    </span>
   </footer>
   <script src="popup.js" type="module"></script>
 </body>

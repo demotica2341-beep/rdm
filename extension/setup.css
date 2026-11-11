@@ -26,4 +26,5 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
   padding: 8px 10px; background: rgba(127, 127, 127, 0.08); }
 .copy code { flex: 1; user-select: all; overflow-x: auto; white-space: nowrap; }
 button { font: inherit; font-size: 13px; padding: 3px 10px; cursor: pointer; }
+.folder span { flex: 1; overflow-x: auto; white-space: nowrap; }
 li { margin: 6px 0; }

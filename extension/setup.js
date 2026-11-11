@@ -22,6 +22,10 @@ async function render() {
   }
   $("steps").hidden = ok;
   $("done").hidden = !ok;
+  if (ok) {
+    $("folder").textContent = host.info.downloadDir;
+    $("change-dir").disabled = !(host.info.features || []).includes("folders");
+  }
 
   // The engine allows one extension ID. A copy loaded with another ID needs it added.
   const id = chrome.runtime.id;
@@ -39,7 +43,15 @@ for (const b of document.querySelectorAll("[data-copy]")) {
 }
 
 $("check").addEventListener("click", check);
-chrome.storage.onChanged.addListener((_, area) => area === "session" && render());
+$("change-dir").addEventListener("click", () => {
+  $("folder-msg").textContent = "Choose a folder in the window that opened.";
+  chrome.runtime.sendMessage({ cmd: "chooseFolder", purpose: "default" });
+});
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "session") return;
+  if (changes.notice?.newValue) $("folder-msg").textContent = changes.notice.newValue.text;
+  render();
+});
 
 // Keep trying while the page is open, so installing is all it takes.
 setInterval(async () => {

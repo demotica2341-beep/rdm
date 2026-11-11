@@ -1,0 +1,11 @@
+{
+  "name": "rdm-extension-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node popup.test.mjs"
+  },
+  "devDependencies": {
+    "jsdom": "^24.1.3"
+  }
+}

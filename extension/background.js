@@ -12,7 +12,8 @@ const HOST = "com.rdm.host";
 const ACTIVE = new Set(["queued", "downloading", "starting"]);
 
 let port = null;
-let hostInfo = null; // { version, downloadDir } once the host answered ping
+// { version, downloadDir, folders, features } once the host answered ping.
+let hostInfo = null;
 let lastError = null;
 let retryMs = 2000;
 let retryTimer = null;
@@ -45,8 +46,13 @@ function patch(id, fields) {
 }
 
 async function settings() {
-  const { capture, defaultLimit } = await chrome.storage.local.get(["capture", "defaultLimit"]);
-  return { capture: capture !== false, defaultLimit: defaultLimit || null };
+  const { capture, defaultLimit, openTui } = await chrome.storage.local.get(["capture", "defaultLimit", "openTui"]);
+  return { capture: capture !== false, defaultLimit: defaultLimit || null, openTui: openTui === true };
+}
+
+/** A short message for the popup and setup page: { text, error, at }. */
+function notice(text, error = false) {
+  chrome.storage.session.set({ notice: { text, error, at: Date.now() } });
 }
 
 function updateBadge(jobs) {
@@ -102,10 +108,34 @@ function onHostMessage(m) {
   const id = m.id;
   switch (m.type) {
     case "pong":
-      hostInfo = { version: m.version, downloadDir: m.downloadDir };
+      hostInfo = {
+        version: m.version,
+        downloadDir: m.downloadDir,
+        folders: m.folders || [m.downloadDir],
+        // An older host sends none; the popup then asks to reinstall.
+        features: m.features || [],
+      };
       lastError = null;
       retryMs = 2000;
       publishStatus();
+      break;
+    case "folders":
+      if (hostInfo) {
+        hostInfo.downloadDir = m.downloadDir;
+        hostInfo.folders = m.folders;
+        publishStatus();
+      }
+      if (m.purpose === "pick" && m.chosen) {
+        // The popup closed while the folder window was open; it preselects
+        // this folder next time.
+        chrome.storage.local.set({ sendDir: m.chosen });
+      }
+      if (m.chosen) {
+        notice(m.purpose === "default" ? `Downloads now go to ${m.downloadDir}` : `Chosen: ${m.chosen}`);
+      }
+      break;
+    case "tuiOpened":
+      notice(m.alreadyOpen ? "rdm is already open in a terminal window." : "Opened rdm in a terminal window.");
       break;
     case "queued":
       patch(id, { status: "queued" });
@@ -146,6 +176,7 @@ function onHostMessage(m) {
       break;
     case "error":
       console.warn("rdm host:", m.message, id ? `(${id})` : "");
+      if (!id) notice(m.message, true);
       if (id) {
         updateJobs((jobs) => {
           const j = jobs[id];
@@ -176,12 +207,15 @@ function isWebUrl(u) {
 /**
  * Sends a download to the host and records it. Returns false if no host.
  * `rateLimit` is bytes per second; null is full speed, undefined is the
- * default speed from the popup.
+ * default speed from the popup. `dir` is a folder the user picked, or
+ * null for the download folder. `fresh` marks a new download the user just
+ * started (not a resume), which may open the rdm window.
  */
-async function handOff({ id, url, fileName, referrer, rateLimit }) {
+async function handOff({ id, url, fileName, referrer, rateLimit, dir, fresh = true }) {
   if (!port || !hostInfo || !isWebUrl(url)) return false;
   id = id || crypto.randomUUID();
-  if (rateLimit === undefined) rateLimit = (await settings()).defaultLimit;
+  const s = await settings();
+  if (rateLimit === undefined) rateLimit = s.defaultLimit;
   const msg = {
     type: "download",
     id,
@@ -191,6 +225,7 @@ async function handOff({ id, url, fileName, referrer, rateLimit }) {
     cookies: (await cookieHeader(url)) || null,
     userAgent: navigator.userAgent,
     rateLimit: rateLimit || null,
+    dir: dir || null,
   };
   await updateJobs((jobs) => {
     jobs[id] = Object.assign(jobs[id] || { downloaded: 0, total: null }, {
@@ -199,12 +234,16 @@ async function handOff({ id, url, fileName, referrer, rateLimit }) {
       referrer: msg.referrer,
       fileName: jobs[id]?.fileName || fileName || url.split(/[?#]/)[0].split("/").pop() || url,
       rateLimit: msg.rateLimit,
+      dir: msg.dir,
       status: "starting",
       error: null,
       added: jobs[id]?.added || Date.now(),
     });
   });
-  return send(msg);
+  const ok = send(msg);
+  // "Open rdm when a download starts": show it in the download manager.
+  if (ok && fresh && s.openTui && hostInfo.features.includes("openTui")) send({ type: "openTui" });
+  return ok;
 }
 
 function baseName(path) {
@@ -295,20 +334,38 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     const j = msg.id ? jobs[msg.id] : null;
     switch (msg.cmd) {
       case "send": {
-        // A link pasted into the popup, with the speed chosen there.
+        // A link pasted into the popup, with the speed and folder chosen there.
         if (!isWebUrl(msg.url)) return reply({ ok: false, error: "The link must start with http:// or https://" });
         if (!port || !hostInfo) return reply({ ok: false, error: "The rdm engine isn't connected." });
-        const ok = await handOff({ url: msg.url, rateLimit: msg.rateLimit ?? null });
+        const ok = await handOff({ url: msg.url, rateLimit: msg.rateLimit ?? null, dir: msg.dir || null });
         return reply(ok ? { ok: true } : { ok: false, error: "Couldn't reach the rdm engine." });
       }
-      case "setLimit":
+      case "setLimit": {
         if (!j) break;
-        await patch(j.id, { rateLimit: msg.rateLimit ?? null });
-        // Running or paused in this host session: the host applies it now.
-        // Otherwise it is used the next time the download is resumed.
-        if (ACTIVE.has(j.status) || j.status === "paused") {
-          send({ type: "setLimit", id: j.id, rateLimit: msg.rateLimit ?? null });
+        const rateLimit = msg.rateLimit ?? null;
+        await patch(j.id, { rateLimit });
+        if (!hostInfo?.features.includes("setLimit")) {
+          return reply({ ok: false, error: "The rdm engine is outdated. Run install.cmd again." });
         }
+        // Running, queued or paused in this host session: the host applies
+        // it now. Otherwise the new speed is used when it is resumed.
+        if (ACTIVE.has(j.status) || j.status === "paused") {
+          send({ type: "setLimit", id: j.id, rateLimit });
+        }
+        break;
+      }
+      case "chooseFolder":
+        // The system folder window opens in front of the browser. The popup
+        // closes when it loses focus; the answer arrives as "folders".
+        if (!send({ type: "chooseFolder", purpose: msg.purpose === "pick" ? "pick" : "default" })) {
+          return reply({ ok: false, error: "The rdm engine isn't connected." });
+        }
+        break;
+      case "setDefaultDir":
+        send({ type: "setDefaultDir", dir: msg.dir });
+        break;
+      case "openTui":
+        if (!send({ type: "openTui" })) return reply({ ok: false, error: "The rdm engine isn't connected." });
         break;
       case "pause":
         if (j) send({ type: "pause", id: j.id });
@@ -322,6 +379,8 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
             fileName: j.fileName,
             referrer: j.referrer,
             rateLimit: j.rateLimit ?? null,
+            dir: j.dir || null,
+            fresh: false,
           });
         }
         break;
