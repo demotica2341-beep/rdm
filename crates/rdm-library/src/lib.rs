@@ -322,6 +322,114 @@ pub struct Prefs {
     pub limit: Option<u32>,
     /// Connections for new downloads.
     pub connections: Option<usize>,
+    /// Downloads the manager runs at once; the rest wait. 0 is no limit.
+    pub max_active: Option<usize>,
+    /// Offer download links copied to the clipboard.
+    pub clipboard: Option<bool>,
+    /// Look for a newer rdm when the manager starts.
+    pub updates: Option<bool>,
+    /// When that was last done (Unix seconds), to do it once a day.
+    pub update_checked: Option<u64>,
+}
+
+/// A request to the process that is running a download, from another rdm
+/// process. The manager uses these for downloads the browser host runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase")]
+pub enum Control {
+    Pause {
+        id: u64,
+    },
+    /// Start a download the receiver stopped earlier and still remembers
+    /// (with the browser's cookies, which are never written to disk).
+    Resume {
+        id: u64,
+    },
+    Cancel {
+        id: u64,
+    },
+    SetLimit {
+        id: u64,
+        limit: Option<u32>,
+    },
+}
+
+impl Control {
+    pub fn id(&self) -> u64 {
+        match self {
+            Self::Pause { id } | Self::Resume { id } | Self::Cancel { id } | Self::SetLimit { id, .. } => *id,
+        }
+    }
+}
+
+/// Requests older than this are dropped unread: a request nobody picked up
+/// (no host was running) must not take effect minutes later.
+const CONTROL_TTL: std::time::Duration = std::time::Duration::from_secs(10);
+
+impl Library {
+    fn control_dir(&self) -> PathBuf {
+        self.dir.join("control")
+    }
+
+    /// Leaves a request for whichever process runs that download. Returns
+    /// the request's file, so the sender can withdraw it.
+    ///
+    /// Requests are small files in the user's private settings folder,
+    /// which the receiver checks about twice a second. That needs no
+    /// socket or pipe to secure: the folder's own permissions decide who
+    /// may write one.
+    pub fn send_control(&self, c: &Control) -> Result<PathBuf> {
+        let dir = self.control_dir();
+        fs::create_dir_all(&dir)?;
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = dir.join(format!("{stamp:020}-{}.json", std::process::id()));
+        let tmp = path.with_extension("tmp");
+        fs::write(&tmp, serde_json::to_vec(c)?)?;
+        fs::rename(&tmp, &path)?;
+        Ok(path)
+    }
+
+    /// Takes the pending requests for downloads `mine` says this process
+    /// runs or remembers, oldest first. Others are left for their owner;
+    /// stale ones are deleted.
+    pub fn take_controls(&self, mine: impl Fn(u64) -> bool) -> Vec<Control> {
+        let Ok(rd) = fs::read_dir(self.control_dir()) else {
+            return Vec::new();
+        };
+        let mut files: Vec<PathBuf> = rd
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "json"))
+            .collect();
+        files.sort();
+        let mut out = Vec::new();
+        for f in files {
+            let stale = fs::metadata(&f)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_none_or(|age| age > CONTROL_TTL);
+            if stale {
+                let _ = fs::remove_file(&f);
+                continue;
+            }
+            let Some(c) = fs::read(&f)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Control>(&b).ok())
+            else {
+                let _ = fs::remove_file(&f);
+                continue;
+            };
+            // Removing the file is what claims the request: if another
+            // process got there first, it is theirs.
+            if mine(c.id()) && fs::remove_file(&f).is_ok() {
+                out.push(c);
+            }
+        }
+        out
+    }
 }
 
 impl Library {
@@ -577,6 +685,45 @@ mod tests {
         })
         .unwrap();
         assert_eq!(lib.load().unwrap().downloads.len(), 2);
+    }
+
+    #[test]
+    fn control_requests_reach_only_their_owner_and_expire() {
+        let (_d, lib) = lib();
+        lib.send_control(&Control::Pause { id: 1 }).unwrap();
+        lib.send_control(&Control::SetLimit {
+            id: 2,
+            limit: Some(1 << 20),
+        })
+        .unwrap();
+        // A process that runs only #2 takes only that request.
+        assert_eq!(
+            lib.take_controls(|id| id == 2),
+            vec![Control::SetLimit {
+                id: 2,
+                limit: Some(1 << 20)
+            }]
+        );
+        // #1's is still there for its owner, once.
+        assert_eq!(lib.take_controls(|id| id == 1), vec![Control::Pause { id: 1 }]);
+        assert!(lib.take_controls(|_| true).is_empty());
+
+        // The sender can withdraw a request nobody took.
+        let f = lib.send_control(&Control::Resume { id: 3 }).unwrap();
+        fs::remove_file(f).unwrap();
+        assert!(lib.take_controls(|_| true).is_empty());
+
+        // A request nobody picked up in time is dropped, not run late.
+        let f = lib.send_control(&Control::Cancel { id: 4 }).unwrap();
+        let old = SystemTime::now() - std::time::Duration::from_secs(60);
+        File::options()
+            .write(true)
+            .open(&f)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert!(lib.take_controls(|_| true).is_empty());
+        assert!(!f.exists());
     }
 
     #[test]

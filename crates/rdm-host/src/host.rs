@@ -15,7 +15,7 @@ use std::time::Duration;
 use anyhow::Result;
 use rdm_core::header::{COOKIE, HeaderValue, REFERER, USER_AGENT};
 use rdm_core::{Config, Downloader, Error, Event, JobControl, NetConfig, NetworkPolicy, Request};
-use rdm_library::{Busy, Library, Options, Source, Status, Tracker};
+use rdm_library::{Busy, Control, Library, Options, Source, Status, Tracker};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinSet;
@@ -75,7 +75,13 @@ struct Entry {
     /// The speed limit changed while running: the job was paused to apply
     /// it and starts again by itself.
     restart: bool,
+    /// Its number in the shared download list, which is how the rdm
+    /// manager refers to it in control requests.
+    lib_id: Option<u64>,
 }
+
+/// How often requests from the rdm manager are looked for.
+const CONTROL_POLL: Duration = Duration::from_millis(500);
 
 /// A speed limit from the extension: 0 or `null` is full speed.
 fn limit(bytes_per_sec: Option<u64>) -> Option<NonZeroU32> {
@@ -218,8 +224,23 @@ where
         tasks: JoinSet::new(),
         picking: Arc::default(),
     };
+    let mut poll = tokio::time::interval(CONTROL_POLL);
+    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        let frame = match read_frame(&mut reader).await {
+        // Wait for the browser's next message, and meanwhile look for
+        // requests from the rdm manager. The read is polled to completion
+        // rather than restarted, because half a frame must not be lost.
+        let frame = {
+            let read = read_frame(&mut reader);
+            tokio::pin!(read);
+            loop {
+                tokio::select! {
+                    r = &mut read => break r,
+                    _ = poll.tick() => s.poll_controls(),
+                }
+            }
+        };
+        let frame = match frame {
             Ok(Some(f)) => f,
             Ok(None) => break,
             Err(e) => {
@@ -270,6 +291,39 @@ impl Session {
 
     fn cfg(&self) -> std::sync::MutexGuard<'_, HostConfig> {
         self.cfg.lock().expect("config lock")
+    }
+
+    /// Acts on requests the rdm manager left for downloads this host runs
+    /// or remembers. They go through the same paths as the extension's own
+    /// messages, so the extension hears about every change.
+    fn poll_controls(&mut self) {
+        let Some(lib) = self.env.library.clone() else {
+            return;
+        };
+        let mine: HashMap<u64, String> = self
+            .jobs
+            .lock()
+            .expect("jobs lock")
+            .iter()
+            .filter_map(|(key, e)| e.lib_id.map(|id| (id, key.clone())))
+            .collect();
+        if mine.is_empty() {
+            return;
+        }
+        for c in lib.take_controls(|id| mine.contains_key(&id)) {
+            let Some(id) = mine.get(&c.id()).cloned() else {
+                continue;
+            };
+            self.handle(match c {
+                Control::Pause { .. } => Incoming::Pause { id },
+                Control::Resume { .. } => Incoming::Resume { id },
+                Control::Cancel { .. } => Incoming::Cancel { id, file_name: None },
+                Control::SetLimit { limit, .. } => Incoming::SetLimit {
+                    id,
+                    rate_limit: limit.map(u64::from),
+                },
+            });
+        }
     }
 
     fn handle(&mut self, msg: Incoming) {
@@ -366,6 +420,7 @@ impl Session {
                     downloaded: 0,
                     run: None,
                     restart: false,
+                    lib_id: None,
                 });
                 entry.req = req;
                 drop(jobs);
@@ -612,6 +667,9 @@ impl Job {
             options,
         ) {
             Ok(t) => {
+                if let Some(e) = self.jobs.lock().expect("jobs lock").get_mut(&self.id) {
+                    e.lib_id = Some(t.id);
+                }
                 self.tracker = Some(t);
                 true
             }

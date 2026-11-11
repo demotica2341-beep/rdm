@@ -290,6 +290,58 @@ async fn browser_downloads_show_in_the_rdm_list() {
 }
 
 #[tokio::test]
+async fn the_rdm_manager_can_control_browser_downloads() {
+    use rdm_library::Control;
+    let srv = TestServer::start(slow()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut b = Browser::connect(cfg(dir.path()));
+    b.send(json!({"type": "download", "id": "m", "url": srv.file_url()}))
+        .await;
+    b.until(|m| matches!(m, Outgoing::Progress { downloaded, .. } if *downloaded > 0))
+        .await;
+    let lib = b.world.library();
+    let id = lib.load().unwrap().downloads[0].id;
+
+    // Pause from the manager: the extension hears "paused" as usual.
+    lib.send_control(&Control::Pause { id }).unwrap();
+    assert!(matches!(b.outcome("m").await, Outgoing::Paused { .. }));
+
+    // A request for a download this host doesn't know is left alone.
+    let other = lib.send_control(&Control::Pause { id: id + 100 }).unwrap();
+
+    // Resume from the manager: the host still has the request (and its
+    // cookies), so it continues where it stopped.
+    lib.send_control(&Control::Resume { id }).unwrap();
+    match b.until(|m| matches!(m, Outgoing::Started { .. })).await {
+        Outgoing::Started { resumed_from, .. } => assert!(resumed_from > 0),
+        m => panic!("{m:?}"),
+    }
+
+    // Change the speed from the manager.
+    lib.send_control(&Control::SetLimit {
+        id,
+        limit: Some(1 << 20),
+    })
+    .unwrap();
+    match b.until(|m| matches!(m, Outgoing::Limit { .. })).await {
+        Outgoing::Limit { rate_limit, .. } => assert_eq!(rate_limit, Some(1 << 20)),
+        m => panic!("{m:?}"),
+    }
+    match b.until(|m| matches!(m, Outgoing::Started { .. })).await {
+        Outgoing::Started { rate_limit, .. } => assert_eq!(rate_limit, Some(1 << 20)),
+        m => panic!("{m:?}"),
+    }
+
+    // Delete from the manager.
+    lib.send_control(&Control::Cancel { id }).unwrap();
+    assert!(matches!(b.outcome("m").await, Outgoing::Cancelled { .. }));
+    assert!(lib.load().unwrap().downloads.is_empty());
+    assert_eq!(files(dir.path()), Vec::<String>::new());
+    assert!(other.exists(), "took a request meant for another process");
+    b.disconnect().await;
+}
+
+#[tokio::test]
 async fn open_tui_starts_one_window() {
     let dir = tempfile::tempdir().unwrap();
     let mut b = Browser::connect(cfg(dir.path()));
