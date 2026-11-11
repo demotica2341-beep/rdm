@@ -49,6 +49,7 @@ At most 8 connections go to the same server at once, whatever `-c` says.
 | `--max-size <BYTES>` | Refuse files larger than this. | none |
 | `--allow-private` | Allow `localhost` and local-network addresses. | blocked |
 | `--stall-timeout <SECS>` | Seconds without data before a connection is retried. | 30 |
+| `--retry-for <MINUTES>` | How long to keep retrying while the network is down before giving up. Progress is kept either way. | 30 |
 
 ### Output
 
@@ -149,7 +150,11 @@ from <https://rustup.rs>.
 | --- | --- |
 | Toolbar popup, top | Paste a link, pick a speed (full speed, 10 MiB/s … 100 KiB/s, or *Custom…* like `750K`, `1.5M`), press **Download**. |
 | Toolbar popup, *Default speed* | Speed for downloads taken over from the browser and for *Download (default speed)* in the right-click menu. |
-| Toolbar popup, each download | Pause, resume, cancel, and a speed list that changes the speed while it runs. |
+| Toolbar popup, each download | Pause, resume, cancel, and a speed list that changes the speed while it runs (it reconnects briefly and continues at the new speed). |
+| Toolbar popup, *Save to* | Folder for this download: the download folder, a folder picked before, or *Choose another folder…* (opens a Windows folder window). |
+| Settings ▸ *Download folder ▸ Change…* | Makes a folder you pick in the folder window the default for browser downloads. |
+| Settings ▸ *Open the rdm window when a download starts* | Opens the download manager in a terminal each time you send a download. |
+| Toolbar popup, **Open rdm** | Opens the download manager now (unless one is open). Browser downloads show there as *in browser*. |
 | Right-click a link | **Download with rdm** ▸ *Download (default speed)*, *At full speed*, *Limit to …*. |
 | `setup.html` | Opens on first install; shows whether the engine answers and how to install it. Also linked as **Setup** in the popup. |
 
@@ -180,6 +185,7 @@ Set `RDM_HOST_CONFIG` to use a different file.
 | `maxJobs` | Downloads running at once; the rest wait in a queue. | 3 |
 | `rateLimit` | Speed limit in bytes per second, or `null`. | `null` |
 | `allowPrivate` | Allow local-network addresses. | `false` |
+| `folders` | Other folders you picked in the folder window (most recent first, up to 8). Downloads may go only to `downloadDir` or these. | `[]` |
 
 Set the environment variable `RDM_LOG=debug` to get host logs on stderr
 (Chrome shows them when started with `--enable-logging`).

@@ -99,6 +99,9 @@ rdm https://example.com/movie.mp4 --sequential
 # Retry a connection after 10 s without data instead of 30 s
 rdm https://example.com/big.iso --stall-timeout 10
 
+# Keep trying for 3 hours if the network goes down (default: 30 minutes)
+rdm https://example.com/big.iso --retry-for 180
+
 # Show what the engine is doing (retries, reconnects)
 rdm https://example.com/big.iso -v
 rdm https://example.com/big.iso -vv

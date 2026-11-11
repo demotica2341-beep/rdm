@@ -230,6 +230,15 @@ Using it:
   in the popup. It reconnects briefly and continues at the new speed.
 - **Default speed**, in the popup, applies to downloads taken over from the
   browser and to *Download (default speed)* in the right-click menu.
+- **Choose where files go.** *Settings ▸ Download folder ▸ Change…* opens a
+  Windows folder window and makes the chosen folder the default. In the send
+  box, *Save to* picks a folder for one download; *Choose another folder…*
+  adds one. rdm saves only into folders you picked this way, so a web page
+  can never choose where a file lands.
+- **See downloads in the rdm window.** *Open rdm* in the popup opens the
+  download manager in a terminal; browser downloads show there as *in
+  browser* and are announced as they arrive. Tick *Open the rdm window when
+  a download starts* (under Settings) to open it each time you send one.
 
 Settings are in `%APPDATA%\rdm\host.json`. See
 [commands.md](commands.md#rdm-host) for details. To remove everything, run
@@ -242,6 +251,7 @@ Settings are in `%APPDATA%\rdm\host.json`. See
 | `error: unexpected argument ...` | A path with spaces was split. Put it in quotes: `-o "E:\New folder"`. |
 | `blocked by network policy: ...` | The URL points to your own PC or local network. Add `--allow-private` if you mean it. |
 | `retry 3 in 2.1s: ...` | A connection dropped and is being retried. No action needed. |
+| `waiting to retry (try 12, next in 45s): ...` | The network is down or the server stopped answering. rdm keeps trying for 30 minutes (`--retry-for` changes that) and carries on by itself when it comes back. |
 | The download stopped with an error | Run the same command again. It resumes. |
 | `the link has expired or access was denied` | Get a new link from the website and run the command with it, or type `/link <#> <new link>` in the manager. Progress is kept. |
 | `already running in another rdm window` | That download is running elsewhere. Pause it there, or use that window. |

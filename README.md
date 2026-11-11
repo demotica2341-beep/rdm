@@ -8,6 +8,7 @@ A segmented, resumable HTTP(S) download engine in Rust.
 | `crates/rdm-cli` | `rdm`, a command-line front end. |
 | `crates/rdm-host` | `rdm-host`, a browser Native Messaging host. |
 | `extension/` | A Chrome/Edge extension that hands browser downloads to `rdm-host`. |
+| `crates/rdm-library` | The saved download list shared by `rdm`, the TUI and `rdm-host`. |
 | `crates/rdm-testserver` | A scriptable mock server (library + binary) for tests and benchmarks. |
 
 `rdm-server` and `rdm-proto` from the plan are not started yet.
@@ -100,6 +101,15 @@ Using it:
   in the popup. It reconnects briefly and continues at the new speed.
 - **Default speed**, in the popup, applies to downloads taken over from the
   browser and to *Download (default speed)* in the right-click menu.
+- **Choose where files go.** *Settings ▸ Download folder ▸ Change…* opens a
+  Windows folder window and makes the chosen folder the default. In the send
+  box, *Save to* picks a folder for one download; *Choose another folder…*
+  adds one. rdm saves only into folders you picked this way, so a web page
+  can never choose where a file lands.
+- **See downloads in the rdm window.** *Open rdm* in the popup opens the
+  download manager in a terminal; browser downloads show there as *in
+  browser* and are announced as they arrive. Tick *Open the rdm window when
+  a download starts* (under Settings) to open it each time you send one.
 
 Settings live in `%APPDATA%\rdm\host.json` (`~/.config/rdm/host.json` on
 Linux):
@@ -111,7 +121,8 @@ Linux):
   "maxConnections": 16,
   "maxJobs": 3,
   "rateLimit": null,
-  "allowPrivate": false
+  "allowPrivate": false,
+  "folders": []
 }
 ```
 
@@ -121,8 +132,9 @@ When the browser closes, running downloads pause and save their state.
 Safety rules for browser hand-offs (a web page can start a download):
 - Only the extension ID in the manifest can start the host. The browser
   enforces this.
-- Files are saved only to `downloadDir`. The extension can suggest a name,
-  and the engine sanitizes it.
+- Files are saved only to `downloadDir` or to a folder you picked in the
+  Windows folder window (`folders`). A web page can't choose a folder. The
+  extension can suggest a name, and the engine sanitizes it.
 - `Cookie` and `Authorization` go only to the origin they were given for,
   never to a host a redirect points at. They are never written to disk.
 - Loopback and LAN addresses stay blocked unless `allowPrivate` is set.
@@ -161,6 +173,10 @@ headers such as cookies. See the safety rules above.
 
 Reliability:
 - Retries use backoff with jitter and honor `Retry-After`.
+- A network outage is ridden out: connection failures are retried for 30
+  minutes (`--retry-for`), not a fixed number of times, so a router restart
+  doesn't end a long download. Server errors such as 503 still give up after
+  8 tries in a row.
 - A stalled connection is dropped and only its segment is retried.
 - A server that lies about ranges triggers a fallback to one stream.
 - `If-Range` on every request detects a changed file, and the download
@@ -188,7 +204,8 @@ Security:
 ## Tests
 
 ```text
-cargo test --workspace                       # ~130 tests, ~60 s
+cargo test --workspace                       # about a minute
+cd tests/extension && npm install && npm test # the extension popup, in jsdom
 RDM_CRASH_ITERS=100 cargo test -p rdm-cli --test crash -- --nocapture
 cargo test --release -p rdm-core --test perf -- --ignored --nocapture --test-threads=1
 ```

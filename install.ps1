@@ -1,8 +1,12 @@
 <#
 .SYNOPSIS
-  Installs rdm for the current user: builds it, copies the programs to
+  Installs rdm for the current user: copies the programs to
   %LOCALAPPDATA%\rdm\bin, adds that folder to PATH, and connects the
   browser extension. No admin rights needed.
+
+  From a release download (rdm.exe and rdm-host.exe next to this script)
+  it installs those. From the source code it builds them first, which
+  needs Rust.
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\install.ps1
@@ -24,6 +28,12 @@ $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $bin = Join-Path $env:LOCALAPPDATA 'rdm\bin'
 $programs = @('rdm.exe', 'rdm-host.exe')
+
+# A release download has the programs next to this script; the source tree
+# has them in target\release after a build.
+$prebuilt = -not ($programs | Where-Object { -not (Test-Path (Join-Path $root $_)) })
+$from = if ($prebuilt) { $root } else { Join-Path $root 'target\release' }
+if ($prebuilt) { $NoBuild = $true }
 
 function Step($text) { Write-Host "==> $text" -ForegroundColor Cyan }
 function Done($text) { Write-Host "    $text" -ForegroundColor Green }
@@ -64,6 +74,11 @@ if ($Uninstall) {
     if (Test-Path $bin) {
         Remove-Item $bin -Recurse -Force -ErrorAction SilentlyContinue
         if (Test-Path $bin) { Note "Close your browser and delete $bin by hand." } else { Done "deleted $bin" }
+    }
+    $keptExt = Join-Path $env:LOCALAPPDATA 'rdm\extension'
+    if (Test-Path $keptExt) {
+        Remove-Item $keptExt -Recurse -Force -ErrorAction SilentlyContinue
+        Done "deleted $keptExt"
     }
     Note 'Remove the extension in chrome://extensions. Your downloads and settings are kept.'
     exit 0
@@ -110,8 +125,11 @@ if (-not $NoBuild) {
 Step "Copying the programs to $bin"
 New-Item -ItemType Directory -Force $bin | Out-Null
 foreach ($p in $programs) {
-    $src = Join-Path $root "target\release\$p"
+    $src = Join-Path $from $p
     if (-not (Test-Path $src)) { throw "$src is missing. Run without -NoBuild." }
+    # Files from a downloaded zip carry a "came from the internet" mark that
+    # makes Windows ask before running them. This is the user's own install.
+    Unblock-File $src -ErrorAction SilentlyContinue
     $dst = Join-Path $bin $p
     try {
         Copy-Item $src $dst -Force
@@ -138,6 +156,16 @@ Step 'Connecting the browser extension'
 if ($LASTEXITCODE -ne 0) { throw 'rdm-host install failed; see the messages above.' }
 
 $ext = Join-Path $root 'extension'
+if ($prebuilt) {
+    # The browser loads an unpacked extension from where it sits. Keep a
+    # copy next to the programs, so deleting the downloaded folder later
+    # doesn't break it.
+    $kept = Join-Path $env:LOCALAPPDATA 'rdm\extension'
+    Remove-Item $kept -Recurse -Force -ErrorAction SilentlyContinue
+    Copy-Item $ext $kept -Recurse -Force
+    $ext = $kept
+    Done "extension copied to $ext"
+}
 Write-Host ''
 Write-Host 'Almost done. Load the extension once:' -ForegroundColor Cyan
 Note '1. Open chrome://extensions (Edge: edge://extensions, Brave: brave://extensions).'

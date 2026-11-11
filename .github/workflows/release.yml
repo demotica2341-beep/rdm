@@ -1,0 +1,102 @@
+name: Release
+
+# Push a tag like v0.2.0 to build the programs and publish them as a GitHub
+# Release. A tag with a hyphen (v0.2.0-rc1) is published as a pre-release.
+#
+#   1. Set `version` in Cargo.toml and extension/manifest.json, update
+#      CHANGELOG.md, commit.
+#   2. git tag v0.2.0 && git push origin v0.2.0
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows-x64
+          - os: ubuntu-latest
+            name: linux-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check the tag matches the version in Cargo.toml
+        shell: bash
+        run: |
+          version=$(grep -m1 '^version = ' Cargo.toml | sed 's/version = "\(.*\)"/\1/')
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
+            exit 1
+          fi
+          ext=$(grep -m1 '"version"' extension/manifest.json | sed 's/.*"version": *"\(.*\)".*/\1/')
+          # The extension version has no pre-release part (Chrome allows digits and dots only).
+          if [ "$ext" != "${version%%-*}" ]; then
+            echo "::error::extension/manifest.json version $ext does not match $version"
+            exit 1
+          fi
+
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked -p rdm-cli -p rdm-host
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dir = "rdm-$env:GITHUB_REF_NAME-${{ matrix.name }}"
+          New-Item -ItemType Directory $dir, "$dir/docs" | Out-Null
+          Copy-Item target/release/rdm.exe, target/release/rdm-host.exe, install.cmd, install.ps1, README.md, CHANGELOG.md, LICENSE-MIT, LICENSE-APACHE $dir
+          Copy-Item extension $dir -Recurse
+          Copy-Item docs/rdm-user-guide.pdf, docs/getting-started.md, docs/commands.md, docs/examples.md "$dir/docs"
+          Compress-Archive $dir "$dir.zip"
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          dir="rdm-$GITHUB_REF_NAME-${{ matrix.name }}"
+          mkdir -p "$dir/docs"
+          cp target/release/rdm target/release/rdm-host README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "$dir"
+          cp -r extension "$dir"
+          cp docs/rdm-user-guide.pdf docs/getting-started.md docs/commands.md docs/examples.md "$dir/docs"
+          tar czf "$dir.tar.gz" "$dir"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            rdm-*.zip
+            rdm-*.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum rdm-* > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=""
+          case "$GITHUB_REF_NAME" in *-*) flags="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --title "rdm ${GITHUB_REF_NAME#v}" \
+            --generate-notes $flags
