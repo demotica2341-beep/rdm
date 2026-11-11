@@ -199,7 +199,12 @@ async fn picked_folders_are_allowed_and_others_refused() {
     b.send(json!({"type": "download", "id": "y", "url": srv.file_url(), "dir": target}))
         .await;
     match b.outcome("y").await {
-        Outgoing::Finished { path, .. } => assert!(Path::new(&path).starts_with(other.path()), "{path}"),
+        // Compare by what is in the folder, not by path text: Windows can
+        // spell one folder two ways (RUNNER~1 and runneradmin).
+        Outgoing::Finished { path, .. } => {
+            assert_eq!(files(other.path()), vec!["file"], "{path}");
+            assert!(files(dir.path()).is_empty(), "{path}");
+        }
         m => panic!("{m:?}"),
     }
     let world = b.disconnect().await;
