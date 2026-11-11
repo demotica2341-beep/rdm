@@ -30,7 +30,20 @@ pub enum Incoming {
         /// missing means full speed (the host's own `rateLimit` still caps
         /// all downloads together).
         rate_limit: Option<u64>,
+        /// Folder to save into. Must be the download folder or one the user
+        /// picked in the folder window (`folders` in `pong`); missing means
+        /// the download folder.
+        dir: Option<String>,
     },
+    /// Opens the system folder window. `default` makes the chosen folder
+    /// the download folder; `pick` only adds it to the allowed folders, for
+    /// one download.
+    ChooseFolder { purpose: FolderPurpose },
+    /// Makes one of the allowed folders the download folder.
+    SetDefaultDir { dir: String },
+    /// Opens the rdm download manager in a terminal window, unless one is
+    /// open already.
+    OpenTui,
     /// Changes the speed limit of a download. A running download continues
     /// at the new speed after a brief reconnect; a stopped one uses it when
     /// resumed. `null` means full speed.
@@ -44,6 +57,16 @@ pub enum Incoming {
     Cancel { id: String, file_name: Option<String> },
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum FolderPurpose {
+    Default,
+    Pick,
+}
+
+/// What this host supports, so the extension can tell an outdated one.
+pub const FEATURES: &[&str] = &["setLimit", "folders", "openTui"];
+
 /// Host to extension.
 #[derive(Debug, Serialize, Deserialize, PartialEq, Clone)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -51,6 +74,23 @@ pub enum Outgoing {
     Pong {
         version: String,
         download_dir: String,
+        /// Folders allowed for `dir`, most recently chosen first. Includes
+        /// the download folder.
+        folders: Vec<String>,
+        features: Vec<String>,
+    },
+    /// The folder settings changed, or the folder window closed. `chosen`
+    /// is `null` when the window was cancelled.
+    Folders {
+        purpose: Option<FolderPurpose>,
+        chosen: Option<String>,
+        download_dir: String,
+        folders: Vec<String>,
+    },
+    /// Answer to `openTui`. `alreadyOpen` when a window was open, so none
+    /// was started.
+    TuiOpened {
+        already_open: bool,
     },
     /// Waiting for a free slot (too many downloads at once).
     Queued {
@@ -127,8 +167,25 @@ mod tests {
                 cookies: Some("s=1".into()),
                 user_agent: None,
                 rate_limit: None,
+                dir: None,
             }
         );
+    }
+
+    #[test]
+    fn parses_folder_and_window_messages() {
+        let m: Incoming = serde_json::from_str(r#"{"type":"chooseFolder","purpose":"pick"}"#).unwrap();
+        assert_eq!(
+            m,
+            Incoming::ChooseFolder {
+                purpose: FolderPurpose::Pick
+            }
+        );
+        let m: Incoming = serde_json::from_str(r#"{"type":"setDefaultDir","dir":"D:\\dl"}"#).unwrap();
+        assert_eq!(m, Incoming::SetDefaultDir { dir: "D:\\dl".into() });
+        let m: Incoming = serde_json::from_str(r#"{"type":"openTui"}"#).unwrap();
+        assert_eq!(m, Incoming::OpenTui);
+        assert!(serde_json::from_str::<Incoming>(r#"{"type":"chooseFolder","purpose":"x"}"#).is_err());
     }
 
     #[test]

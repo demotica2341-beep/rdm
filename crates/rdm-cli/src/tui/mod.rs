@@ -27,7 +27,7 @@ use tokio::sync::mpsc;
 
 use self::command::{COMMANDS, Command, Target};
 use self::composer::Composer;
-use crate::library::{Busy, Entry, Library, Options, Prefs, Status, Tracker};
+use crate::library::{Busy, Claim, Entry, Library, Options, Prefs, Source, Status, Tracker};
 use crate::{Args, engine_config, human};
 
 /// How long quitting waits for running downloads to save their progress.
@@ -139,6 +139,12 @@ struct App {
     quitting: Option<Instant>,
     tick: u64,
     last_reload: Instant,
+    /// Marks this window as the open download manager, so the browser
+    /// extension doesn't start a second one.
+    _open: Option<Claim>,
+    /// Downloads already seen, to announce new ones from the browser.
+    /// None until the first load, whose downloads are not news.
+    seen_ids: Option<std::collections::HashSet<u64>>,
 }
 
 // Styles shared by the log and the view.
@@ -165,6 +171,7 @@ impl App {
             prefs.connections.unwrap_or(args.connections)
         };
         let limit = args.limit.map(std::num::NonZeroU32::get).or(prefs.limit);
+        let open = lib.claim_tui().ok().flatten();
         let mut app = Self {
             lib,
             dl,
@@ -185,8 +192,12 @@ impl App {
             quitting: None,
             tick: 0,
             last_reload: Instant::now() - Duration::from_secs(10),
+            _open: open,
+            seen_ids: None,
         };
         app.reload();
+        // Everything already in the list is old news.
+        app.seen_ids = Some(app.items.iter().map(|i| i.entry.id).collect());
         app.welcome();
         app
     }
@@ -367,6 +378,39 @@ impl App {
             .collect();
         items.sort_by_key(|i| i.entry.id);
         self.items = items;
+        self.announce_new();
+    }
+
+    /// Logs downloads that appeared in the list from elsewhere, such as a
+    /// link sent from the browser, so they show up here as they happen.
+    fn announce_new(&mut self) {
+        let Some(seen) = &self.seen_ids else { return };
+        let fresh: Vec<(u64, String, Source, PathBuf)> = self
+            .items
+            .iter()
+            .filter(|i| !seen.contains(&i.entry.id))
+            .map(|i| {
+                (
+                    i.entry.id,
+                    i.entry.display_name(),
+                    i.entry.source,
+                    i.entry.dir.clone(),
+                )
+            })
+            .collect();
+        for (id, name, source, dir) in fresh {
+            if let Some(s) = &mut self.seen_ids {
+                s.insert(id);
+            }
+            if source == Source::Browser {
+                self.note(
+                    "◆",
+                    Color::Cyan,
+                    format!("#{id} From the browser: {name}"),
+                    &[format!("into {}", dir.display())],
+                );
+            }
+        }
     }
 
     fn hint(&mut self, text: impl Into<String>) {
@@ -634,9 +678,10 @@ impl App {
             );
         }
         if item.elsewhere {
+            let (where_, hint) = elsewhere_text(&entry);
             return self.error(
-                format!("#{id} {} is running in another rdm window.", entry.display_name()),
-                &["Pause it there first.".into()],
+                format!("#{id} {} is running {where_}.", entry.display_name()),
+                &[format!("{hint} first.")],
             );
         }
         let tracker = match Tracker::resume(&self.lib, id, new_url.as_deref(), entry.options.clone()) {
@@ -714,10 +759,11 @@ impl App {
         if let Some(r) = self.running.get_mut(&id) {
             r.pausing = true;
             r.control.pause();
-        } else if self.item(id).is_some_and(|i| i.elsewhere) {
+        } else if let Some(item) = self.item(id).filter(|i| i.elsewhere) {
+            let (where_, hint) = elsewhere_text(&item.entry);
             self.error(
-                format!("#{id} {} is running in another rdm window.", self.name(id)),
-                &["Pause it there.".into()],
+                format!("#{id} {} is running {where_}.", self.name(id)),
+                &[format!("{hint}.")],
             );
         } else {
             self.info(format!("#{id} {} isn't running.", self.name(id)), &[]);
@@ -1098,6 +1144,17 @@ impl App {
                 self.hint("Press Ctrl-C again to quit");
             }
         }
+    }
+}
+
+/// Where a download running in another process is, and how to stop it.
+fn elsewhere_text(e: &Entry) -> (&'static str, &'static str) {
+    match e.source {
+        Source::Browser => (
+            "in the browser",
+            "Pause it from the rdm button in the browser toolbar",
+        ),
+        Source::Rdm => ("in another rdm window", "Pause it there"),
     }
 }
 

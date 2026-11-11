@@ -1,7 +1,8 @@
 //! The saved download list, `%APPDATA%\rdm\downloads.json`
 //! (`~/.config/rdm/downloads.json` on Linux).
 //!
-//! Every download started from the command line or the TUI is recorded here
+//! Every download started from the command line, the TUI or the browser
+//! extension is recorded here
 //! with its link, folder and status, so a download interrupted by closing the
 //! terminal or shutting down the PC can be found and resumed later, with a new
 //! link if the old one expired.
@@ -36,6 +37,17 @@ pub enum Status {
     LinkExpired,
 }
 
+/// Which part of rdm started a download.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Source {
+    /// `rdm <link>` or the TUI.
+    #[default]
+    Rdm,
+    /// The browser extension, through `rdm-host`.
+    Browser,
+}
+
 /// Per-download settings, reused on resume.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -62,6 +74,8 @@ pub struct Entry {
     pub error: Option<String>,
     #[serde(default)]
     pub options: Options,
+    #[serde(default)]
+    pub source: Source,
     /// Unix seconds.
     pub added: u64,
     pub updated: u64,
@@ -128,10 +142,24 @@ impl List {
             status: Status::Downloading,
             error: None,
             options,
+            source: Source::Rdm,
             added: now,
             updated: now,
         });
         self.next_id
+    }
+
+    /// Removes download `id` if it failed before the server named the file:
+    /// nothing was saved, so the entry would only clutter the list. Returns
+    /// whether it was removed.
+    pub fn drop_if_never_started(&mut self, id: u64) -> bool {
+        let never = self
+            .get(id)
+            .is_some_and(|e| e.status == Status::Failed && e.file_name.is_none());
+        if never {
+            self.remove(id);
+        }
+        never
     }
 
     /// An unfinished download of `url` into `dir`.
@@ -262,6 +290,26 @@ impl Library {
     pub fn forget_lock(&self, id: u64) {
         let _ = fs::remove_file(self.dir.join("locks").join(format!("{id}.lock")));
     }
+
+    /// Marks the download manager (TUI) as open in this process. `None` if
+    /// another one is open. The OS releases it when the process ends.
+    pub fn claim_tui(&self) -> Result<Option<Claim>> {
+        let f = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.dir.join("tui.lock"))?;
+        match f.try_lock() {
+            Ok(()) => Ok(Some(Claim(f))),
+            Err(fs::TryLockError::WouldBlock) => Ok(None),
+            Err(fs::TryLockError::Error(e)) => Err(e.into()),
+        }
+    }
+
+    /// Whether a download manager window is open.
+    pub fn tui_open(&self) -> bool {
+        matches!(self.claim_tui(), Ok(None))
+    }
 }
 
 /// Settings the manager remembers between sessions.
@@ -320,14 +368,32 @@ impl Tracker {
     /// Finds the unfinished entry for this download, or adds one, and claims
     /// it. Fails with [`Busy`] if another process is running it.
     pub fn begin(lib: &Library, url: &str, dir: &Path, name: Option<&str>, options: Options) -> Result<Self> {
-        let id = lib.update(|l| match l.find_unfinished(url, dir, name) {
-            Some(id) => id,
-            None => l.add(
-                url.to_owned(),
-                dir.to_owned(),
-                name.map(str::to_owned),
-                options.clone(),
-            ),
+        Self::begin_from(lib, Source::Rdm, url, dir, name, options)
+    }
+
+    /// Like [`Tracker::begin`], recording where the download came from.
+    pub fn begin_from(
+        lib: &Library,
+        source: Source,
+        url: &str,
+        dir: &Path,
+        name: Option<&str>,
+        options: Options,
+    ) -> Result<Self> {
+        let id = lib.update(|l| {
+            let id = match l.find_unfinished(url, dir, name) {
+                Some(id) => id,
+                None => l.add(
+                    url.to_owned(),
+                    dir.to_owned(),
+                    name.map(str::to_owned),
+                    options.clone(),
+                ),
+            };
+            if let Some(e) = l.get_mut(id) {
+                e.source = source;
+            }
+            id
         })?;
         Self::resume(lib, id, Some(url), options)
     }
@@ -486,6 +552,31 @@ mod tests {
         assert_eq!(list.downloads.len(), 1);
         assert_eq!(list.downloads[0].url, "https://x/f?t=new");
         assert_eq!(list.downloads[0].id, new.id);
+    }
+
+    #[test]
+    fn failures_before_the_server_answered_can_be_dropped() {
+        let (_d, lib) = lib();
+        let dir = Path::new("D:/dl");
+        let typo = Tracker::begin(&lib, "https://x/nope", dir, None, Options::default()).unwrap();
+        let typo_id = typo.id;
+        typo.finish(&Err(rdm_core::Error::NotFound(404)));
+        let started = Tracker::begin(&lib, "https://x/big", dir, None, Options::default()).unwrap();
+        let started_id = started.id;
+        started.started("big.iso", Some(10)).unwrap();
+        started.finish(&Err(rdm_core::Error::Stalled(std::time::Duration::from_secs(1))));
+        let expired = Tracker::begin(&lib, "https://x/old", dir, None, Options::default()).unwrap();
+        let expired_id = expired.id;
+        expired.finish(&Err(rdm_core::Error::LinkExpired(403)));
+        lib.update(|l| {
+            assert!(l.drop_if_never_started(typo_id));
+            // Has partial data: kept so it can be resumed.
+            assert!(!l.drop_if_never_started(started_id));
+            // Needs a new link: kept.
+            assert!(!l.drop_if_never_started(expired_id));
+        })
+        .unwrap();
+        assert_eq!(lib.load().unwrap().downloads.len(), 2);
     }
 
     #[test]

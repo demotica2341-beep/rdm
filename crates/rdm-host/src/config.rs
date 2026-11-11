@@ -1,6 +1,8 @@
 //! Host settings, from `host.json` in the user's config folder.
 //!
-//! The browser never chooses where files go: only this file does.
+//! Files go only to `downloadDir` or to a folder in `folders`. The extension
+//! can add to `folders` only through the system folder window, which the user
+//! answers, so a web page can never pick where a file lands.
 
 use std::path::{Path, PathBuf};
 
@@ -24,6 +26,23 @@ pub struct HostConfig {
     /// Allow loopback and private-network addresses. Off by default: a web
     /// page can start a download, so it must not reach your LAN through us.
     pub allow_private: bool,
+    /// Other folders the user picked in the folder window, most recent
+    /// first. Downloads may be saved there too.
+    pub folders: Vec<PathBuf>,
+}
+
+/// How many picked folders are remembered.
+const MAX_FOLDERS: usize = 8;
+
+/// Folder paths compare equal ignoring a trailing separator, and on Windows
+/// ignoring case.
+pub fn same_dir(a: &Path, b: &Path) -> bool {
+    let norm = |p: &Path| {
+        let s = p.display().to_string();
+        let s = s.trim_end_matches(['\\', '/']).to_owned();
+        if cfg!(windows) { s.to_lowercase() } else { s }
+    };
+    norm(a) == norm(b)
 }
 
 impl Default for HostConfig {
@@ -37,6 +56,7 @@ impl Default for HostConfig {
             max_jobs: 3,
             rate_limit: None,
             allow_private: false,
+            folders: Vec::new(),
         }
     }
 }
@@ -71,6 +91,40 @@ impl HostConfig {
             None => Ok(Self::default()),
         }
     }
+
+    /// Writes the settings atomically (temp file, then rename).
+    pub fn save_to(&self, path: &Path) -> Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)
+            .with_context(|| format!("writing {}", tmp.display()))?;
+        std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
+    }
+
+    /// The download folder first, then the other allowed folders.
+    pub fn allowed_folders(&self) -> Vec<PathBuf> {
+        let mut v = vec![self.download_dir.clone()];
+        for f in &self.folders {
+            if !v.iter().any(|x| same_dir(x, f)) {
+                v.push(f.clone());
+            }
+        }
+        v
+    }
+
+    /// The allowed folder matching `dir`, if any.
+    pub fn allowed(&self, dir: &Path) -> Option<PathBuf> {
+        self.allowed_folders().into_iter().find(|f| same_dir(f, dir))
+    }
+
+    /// Remembers a folder the user picked, most recent first.
+    pub fn remember(&mut self, dir: &Path) {
+        self.folders.retain(|f| !same_dir(f, dir));
+        self.folders.insert(0, dir.to_owned());
+        self.folders.truncate(MAX_FOLDERS);
+    }
 }
 
 #[cfg(test)]
@@ -87,6 +141,32 @@ mod tests {
         assert_eq!(c.max_jobs, 1);
         assert_eq!(c.download_dir, PathBuf::from("D:/dl"));
         assert!(!c.allow_private);
+    }
+
+    #[test]
+    fn allowed_folders_and_saving() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("sub").join("host.json");
+        let mut c = HostConfig {
+            download_dir: PathBuf::from(r"C:\Downloads"),
+            ..HostConfig::default()
+        };
+        assert!(c.allowed(Path::new(r"C:\Downloads\")).is_some());
+        assert!(c.allowed(Path::new(r"D:\Games")).is_none());
+        c.remember(Path::new(r"D:\Games"));
+        c.remember(Path::new(r"E:\Iso"));
+        c.remember(Path::new(r"D:\Games\"));
+        assert_eq!(
+            c.folders,
+            vec![PathBuf::from(r"D:\Games\"), PathBuf::from(r"E:\Iso")]
+        );
+        assert!(c.allowed(Path::new(r"D:\Games")).is_some());
+        for i in 0..20 {
+            c.remember(Path::new(&format!(r"F:\{i}")));
+        }
+        assert_eq!(c.folders.len(), MAX_FOLDERS);
+        c.save_to(&p).unwrap();
+        assert_eq!(HostConfig::load_from(&p).unwrap(), c);
     }
 
     #[test]

@@ -191,6 +191,49 @@ async fn ctrl_c_clears_then_asks_before_quitting() {
 }
 
 #[tokio::test]
+async fn downloads_sent_from_the_browser_appear_live() {
+    let mut s = setup(&[]);
+    // The browser host records a download while the manager is open.
+    let tracker = crate::library::Tracker::begin_from(
+        &s.app.lib,
+        Source::Browser,
+        "https://site.example/d/game.rar?token=secret",
+        &s.dir,
+        None,
+        Options::default(),
+    )
+    .unwrap();
+    tracker.started("game.rar", Some(4 << 30)).unwrap();
+    s.app.reload();
+    let out = screen(&mut s.app, 120, 30);
+    println!("{out}");
+    assert!(out.contains("From the browser: game.rar"), "{out}");
+    assert!(out.contains("in browser"), "{out}");
+    assert!(!out.contains("secret"), "{out}");
+
+    // It runs in the browser host, so the manager says where to pause it.
+    send(&mut s.app, "/pause 1");
+    assert!(screen(&mut s.app, 120, 30).contains("running in the browser"));
+
+    // Announced once, not on every reload.
+    s.app.reload();
+    let out = screen(&mut s.app, 120, 40);
+    assert_eq!(out.matches("From the browser").count(), 1, "{out}");
+
+    // When the browser pauses it, it can be resumed from here.
+    tracker.finish(&Err(Error::Paused));
+    s.app.reload();
+    assert_eq!(s.app.item(1).unwrap().status, Status::Paused);
+}
+
+#[tokio::test]
+async fn only_one_manager_window_is_marked_open() {
+    let s = setup(&[]);
+    assert!(s.app.lib.tui_open());
+    assert!(s.app.lib.claim_tui().unwrap().is_none());
+}
+
+#[tokio::test]
 async fn interrupted_downloads_show_as_paused() {
     let mut s = setup(&[]);
     with_samples(&mut s);

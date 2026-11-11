@@ -105,6 +105,18 @@ fn host() -> Result<()> {
         )
         .init();
     let cfg = HostConfig::load()?;
+    // Chrome names its window so the folder window can open in front of it.
+    let args: Vec<String> = std::env::args().skip(1).collect();
     let rt = tokio::runtime::Runtime::new()?;
-    rt.block_on(rdm_host::serve(tokio::io::stdin(), tokio::io::stdout(), cfg))
+    rt.block_on(async {
+        let env = rdm_host::HostEnv::system(rdm_host::system::parent_window(&args));
+        rdm_host::serve_with(
+            tokio::io::stdin(),
+            tokio::io::stdout(),
+            cfg,
+            env,
+            rdm_core::Downloader::new,
+        )
+        .await
+    })
 }

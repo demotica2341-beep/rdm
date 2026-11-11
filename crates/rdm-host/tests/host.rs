@@ -4,31 +4,82 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
 use rdm_host::frame::{read_frame, write_frame};
 use rdm_host::proto::Outgoing;
-use rdm_host::{HostConfig, serve};
+use rdm_host::{HostConfig, HostEnv, serve_with};
+use rdm_library::{Library, Source, Status};
 use rdm_testserver::{Behavior, TestServer};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{DuplexStream, ReadHalf, WriteHalf};
 use tokio::task::JoinHandle;
 
+/// The host's surroundings in a test: its own download list and settings
+/// file, a folder window that answers with `pick`, and a launcher that only
+/// counts how often it was asked.
+struct World {
+    home: tempfile::TempDir,
+    pick: Arc<Mutex<Option<PathBuf>>>,
+    launches: Arc<Mutex<u32>>,
+}
+
+impl World {
+    fn new() -> Self {
+        Self {
+            home: tempfile::tempdir().unwrap(),
+            pick: Arc::default(),
+            launches: Arc::default(),
+        }
+    }
+
+    fn library(&self) -> Library {
+        Library::at(self.home.path().join("rdm")).unwrap()
+    }
+
+    fn config_path(&self) -> PathBuf {
+        self.home.path().join("host.json")
+    }
+
+    fn env(&self) -> HostEnv {
+        let pick = self.pick.clone();
+        let launches = self.launches.clone();
+        HostEnv {
+            library: Some(self.library()),
+            config_path: Some(self.config_path()),
+            pick_folder: Arc::new(move |_| pick.lock().unwrap().clone()),
+            open_tui: Arc::new(move || {
+                *launches.lock().unwrap() += 1;
+                Ok(())
+            }),
+        }
+    }
+}
+
 struct Browser {
     tx: Option<WriteHalf<DuplexStream>>,
     rx: ReadHalf<DuplexStream>,
     session: JoinHandle<anyhow::Result<()>>,
+    world: World,
 }
 
 impl Browser {
     fn connect(cfg: HostConfig) -> Self {
+        Self::connect_in(cfg, World::new())
+    }
+
+    fn connect_in(cfg: HostConfig, world: World) -> Self {
         let (browser, host) = tokio::io::duplex(64 << 10);
         let (hr, hw) = tokio::io::split(host);
-        let session = tokio::spawn(serve(hr, hw, cfg));
+        let session = tokio::spawn(serve_with(hr, hw, cfg, world.env(), rdm_core::Downloader::new));
         let (rx, tx) = tokio::io::split(browser);
         Self {
             tx: Some(tx),
             rx,
             session,
+            world,
         }
     }
 
@@ -72,7 +123,7 @@ impl Browser {
     }
 
     /// Closes the pipe like a browser shutting down, and waits for the host.
-    async fn disconnect(mut self) {
+    async fn disconnect(mut self) -> World {
         use tokio::io::AsyncWriteExt;
         // The read half keeps the stream alive, so close the write side
         // explicitly for the host to see end-of-file.
@@ -82,6 +133,7 @@ impl Browser {
             .expect("host exited")
             .unwrap()
             .unwrap();
+        self.world
     }
 }
 
@@ -93,7 +145,158 @@ fn cfg(dir: &Path) -> HostConfig {
         max_jobs: 3,
         rate_limit: None,
         allow_private: true,
+        folders: Vec::new(),
     }
+}
+
+#[tokio::test]
+async fn ping_lists_features_and_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut b = Browser::connect(cfg(dir.path()));
+    b.send(json!({"type": "ping"})).await;
+    match b.recv().await {
+        Outgoing::Pong {
+            features, folders, ..
+        } => {
+            for f in ["setLimit", "folders", "openTui"] {
+                assert!(features.iter().any(|x| x == f), "{features:?}");
+            }
+            assert_eq!(folders, vec![dir.path().display().to_string()]);
+        }
+        m => panic!("{m:?}"),
+    }
+    b.disconnect().await;
+}
+
+#[tokio::test]
+async fn picked_folders_are_allowed_and_others_refused() {
+    let srv = TestServer::start(Behavior::sized(64 << 10)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let world = World::new();
+    let mut b = Browser::connect_in(cfg(dir.path()), world);
+
+    // A folder nobody picked is refused, so a web page can't choose one.
+    let target = other.path().display().to_string();
+    b.send(json!({"type": "download", "id": "x", "url": srv.file_url(), "dir": target}))
+        .await;
+    match b.outcome("x").await {
+        Outgoing::Failed { error, .. } => assert!(error.contains("isn't allowed"), "{error}"),
+        m => panic!("{m:?}"),
+    }
+    assert!(files(other.path()).is_empty());
+
+    // Picked in the folder window: now it works.
+    *b.world.pick.lock().unwrap() = Some(other.path().to_owned());
+    b.send(json!({"type": "chooseFolder", "purpose": "pick"})).await;
+    match b.until(|m| matches!(m, Outgoing::Folders { .. })).await {
+        Outgoing::Folders { chosen, folders, .. } => {
+            assert_eq!(chosen.as_deref(), Some(target.as_str()));
+            assert!(folders.contains(&target), "{folders:?}");
+        }
+        m => panic!("{m:?}"),
+    }
+    b.send(json!({"type": "download", "id": "y", "url": srv.file_url(), "dir": target}))
+        .await;
+    match b.outcome("y").await {
+        Outgoing::Finished { path, .. } => assert!(Path::new(&path).starts_with(other.path()), "{path}"),
+        m => panic!("{m:?}"),
+    }
+    let world = b.disconnect().await;
+    // Remembered for the next session.
+    let saved = HostConfig::load_from(&world.config_path()).unwrap();
+    assert!(saved.allowed(other.path()).is_some());
+}
+
+#[tokio::test]
+async fn download_folder_can_be_changed_and_cancelling_the_window_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let new_default = tempfile::tempdir().unwrap();
+    let mut b = Browser::connect(cfg(dir.path()));
+
+    // Cancelled window: nothing changes.
+    b.send(json!({"type": "chooseFolder", "purpose": "default"}))
+        .await;
+    match b.until(|m| matches!(m, Outgoing::Folders { .. })).await {
+        Outgoing::Folders {
+            chosen, download_dir, ..
+        } => {
+            assert_eq!(chosen, None);
+            assert_eq!(download_dir, dir.path().display().to_string());
+        }
+        m => panic!("{m:?}"),
+    }
+
+    *b.world.pick.lock().unwrap() = Some(new_default.path().to_owned());
+    b.send(json!({"type": "chooseFolder", "purpose": "default"}))
+        .await;
+    match b.until(|m| matches!(m, Outgoing::Folders { .. })).await {
+        Outgoing::Folders {
+            download_dir,
+            folders,
+            ..
+        } => {
+            assert_eq!(download_dir, new_default.path().display().to_string());
+            // The old one stays available.
+            assert!(folders.contains(&dir.path().display().to_string()), "{folders:?}");
+        }
+        m => panic!("{m:?}"),
+    }
+    // And can be made the default again from the list.
+    b.send(json!({"type": "setDefaultDir", "dir": dir.path().display().to_string()}))
+        .await;
+    match b.until(|m| matches!(m, Outgoing::Folders { .. })).await {
+        Outgoing::Folders { download_dir, .. } => assert_eq!(download_dir, dir.path().display().to_string()),
+        m => panic!("{m:?}"),
+    }
+    b.send(json!({"type": "setDefaultDir", "dir": "Z:\\never-picked"}))
+        .await;
+    assert!(matches!(b.recv().await, Outgoing::Error { .. }));
+    b.disconnect().await;
+}
+
+#[tokio::test]
+async fn browser_downloads_show_in_the_rdm_list() {
+    let srv = TestServer::start(slow()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut b = Browser::connect(cfg(dir.path()));
+    b.send(json!({"type": "download", "id": "v", "url": srv.file_url()}))
+        .await;
+    b.until(|m| matches!(m, Outgoing::Progress { .. })).await;
+    // While it runs, rdm sees it as running elsewhere (in the browser).
+    let lib = b.world.library();
+    let list = lib.load().unwrap();
+    let e = &list.downloads[0];
+    assert_eq!(e.source, Source::Browser);
+    assert_eq!(e.file_name.as_deref(), Some("file"));
+    assert_eq!(lib.effective(e), Status::Downloading);
+    assert!(lib.is_running(e.id));
+
+    b.send(json!({"type": "pause", "id": "v"})).await;
+    assert!(matches!(b.outcome("v").await, Outgoing::Paused { .. }));
+    let e = lib.load().unwrap().downloads[0].clone();
+    assert_eq!(e.status, Status::Paused);
+    assert!(!lib.is_running(e.id));
+
+    b.send(json!({"type": "cancel", "id": "v"})).await;
+    assert!(matches!(b.outcome("v").await, Outgoing::Cancelled { .. }));
+    assert!(lib.load().unwrap().downloads.is_empty());
+    b.disconnect().await;
+}
+
+#[tokio::test]
+async fn open_tui_starts_one_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut b = Browser::connect(cfg(dir.path()));
+    b.send(json!({"type": "openTui"})).await;
+    assert_eq!(b.recv().await, Outgoing::TuiOpened { already_open: false });
+    assert_eq!(*b.world.launches.lock().unwrap(), 1);
+    // A manager window is open (it holds the lock): don't start another.
+    let _tui = b.world.library().claim_tui().unwrap().unwrap();
+    b.send(json!({"type": "openTui"})).await;
+    assert_eq!(b.recv().await, Outgoing::TuiOpened { already_open: true });
+    assert_eq!(*b.world.launches.lock().unwrap(), 1);
+    b.disconnect().await;
 }
 
 fn sha_file(p: &Path) -> String {
@@ -214,6 +417,7 @@ async fn ping_reports_version_and_folder() {
         Outgoing::Pong {
             version,
             download_dir,
+            ..
         } => {
             assert_eq!(version, env!("CARGO_PKG_VERSION"));
             assert_eq!(download_dir, dir.path().display().to_string());
@@ -374,9 +578,9 @@ async fn cancelling_a_queued_download() {
         max_jobs: 1,
         ..cfg(dir.path())
     });
-    b.send(json!({"type": "download", "id": "a", "url": srv.file_url()}))
+    b.send(json!({"type": "download", "id": "a", "url": srv.url("/file/a.bin")}))
         .await;
-    b.send(json!({"type": "download", "id": "b", "url": srv.file_url()}))
+    b.send(json!({"type": "download", "id": "b", "url": srv.url("/file/b.bin")}))
         .await;
     b.until(|m| matches!(m, Outgoing::Queued { id } if id == "b"))
         .await;
@@ -384,6 +588,35 @@ async fn cancelling_a_queued_download() {
     assert!(matches!(b.outcome("b").await, Outgoing::Cancelled { .. }));
     b.send(json!({"type": "cancel", "id": "a"})).await;
     assert!(matches!(b.outcome("a").await, Outgoing::Cancelled { .. }));
+    b.disconnect().await;
+}
+
+#[tokio::test]
+async fn the_same_file_twice_is_refused_not_corrupted() {
+    let srv = TestServer::start(slow()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut b = Browser::connect(cfg(dir.path()));
+    b.send(json!({"type": "download", "id": "a", "url": srv.file_url()}))
+        .await;
+    b.until(|m| matches!(m, Outgoing::Progress { downloaded, .. } if *downloaded > 0))
+        .await;
+    // Same link, same folder, while the first runs: both would write the
+    // same partial file.
+    b.send(json!({"type": "download", "id": "b", "url": srv.file_url()}))
+        .await;
+    match b.outcome("b").await {
+        Outgoing::Failed { error, .. } => assert!(error.contains("already downloading"), "{error}"),
+        m => panic!("{m:?}"),
+    }
+    b.send(json!({"type": "pause", "id": "a"})).await;
+    b.outcome("a").await;
+    // Once it stopped, sending it again resumes it.
+    b.send(json!({"type": "download", "id": "c", "url": srv.file_url()}))
+        .await;
+    match b.until(|m| matches!(m, Outgoing::Started { .. })).await {
+        Outgoing::Started { resumed_from, .. } => assert!(resumed_from > 0),
+        m => panic!("{m:?}"),
+    }
     b.disconnect().await;
 }
 

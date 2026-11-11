@@ -7,14 +7,16 @@
 //! Trust boundary: only the extension IDs listed in the installed manifest
 //! can start the host (the browser enforces this). Web pages cannot talk to
 //! it, but they can make the browser start a download, so the host keeps the
-//! engine's `PublicOnly` network policy by default, saves only into the
-//! configured folder, and sends cookies only to the origin they came from.
+//! engine's `PublicOnly` network policy by default, saves only into folders
+//! the user chose (the download folder, or one picked in the system folder
+//! window), and sends cookies only to the origin they came from.
 
 pub mod config;
 pub mod frame;
 pub mod host;
 pub mod install;
 pub mod proto;
+pub mod system;
 
 pub use config::HostConfig;
-pub use host::{serve, serve_with};
+pub use host::{HostEnv, serve, serve_with};

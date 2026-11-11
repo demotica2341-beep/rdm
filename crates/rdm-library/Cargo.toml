@@ -1,0 +1,16 @@
+[package]
+name = "rdm-library"
+description = "The saved download list shared by the rdm command line, TUI and browser host."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1.0.104"
+dirs = "6"
+rdm-core = { version = "0.1.0", path = "../rdm-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3.27.0"

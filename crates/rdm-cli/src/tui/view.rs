@@ -10,7 +10,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 
 use super::{ACCENT, App, Item, Pending, Run, dim, short_path};
-use crate::library::Status;
+use crate::library::{Source, Status};
 use crate::{eta, human};
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -182,6 +182,7 @@ pub(super) fn status_label(it: &Item, run: Option<&Run>) -> (String, Color) {
         return ("downloading".into(), Color::Green);
     }
     match it.status {
+        Status::Downloading if it.entry.source == Source::Browser => ("in browser".into(), Color::Cyan),
         Status::Downloading => ("other window".into(), Color::Cyan),
         Status::Paused => ("paused".into(), Color::Yellow),
         Status::Done => ("done".into(), Color::Blue),

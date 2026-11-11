@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 use clap::Parser;
 use rdm_core::{Config, Downloader, Error, Event, NetConfig, NetworkPolicy, Request};
 
-mod library;
+pub(crate) use rdm_library as library;
 mod tui;
 
 use library::{Busy, Library, Options, Tracker};
@@ -79,6 +79,11 @@ pub(crate) struct Args {
     /// Seconds without data before a connection is dropped and retried.
     #[arg(long, default_value_t = 30)]
     stall_timeout: u64,
+
+    /// Minutes to keep retrying when the network is down (no connection,
+    /// stalled, cut off) before giving up. Progress is kept either way.
+    #[arg(long, default_value_t = 30)]
+    retry_for: u64,
 
     /// Refuse files larger than this many bytes.
     #[arg(long)]
@@ -193,6 +198,10 @@ pub(crate) fn engine_config(args: &Args) -> Result<Config> {
         work_stealing: !args.no_steal,
         stall_timeout: Duration::from_secs(args.stall_timeout.max(1)),
         max_file_size: args.max_size,
+        backoff: rdm_core::Backoff {
+            network_retry_for: Duration::from_secs(args.retry_for.saturating_mul(60)),
+            ..rdm_core::Backoff::default()
+        },
         ..Config::default()
     })
 }
@@ -313,8 +322,16 @@ async fn run(args: Args, url: String) -> Result<ExitCode> {
                 delay,
                 reason,
             } => {
-                clear_line(&mut stderr);
-                let _ = writeln!(stderr, "retry {attempt} in {delay:.1?}: {reason}");
+                if attempt <= 2 {
+                    clear_line(&mut stderr);
+                    let _ = writeln!(stderr, "retry {attempt} in {delay:.1?}: {reason}");
+                } else {
+                    // A long outage retries many times on every connection:
+                    // keep it to one line that updates in place.
+                    let line = format!("waiting to retry (try {attempt}, next in {delay:.0?}): {reason}");
+                    let _ = write!(stderr, "\r{}", fit_line(&line, term_width()));
+                    let _ = stderr.flush();
+                }
             }
             Event::Restarted { reason } => {
                 clear_line(&mut stderr);
@@ -336,7 +353,14 @@ async fn run(args: Args, url: String) -> Result<ExitCode> {
         bail!("{Busy}");
     }
     if let Some(t) = tracker {
+        let id = t.id;
         t.finish(&result);
+        // A typo'd link or an unreachable host: nothing was saved, and the
+        // error is on screen, so don't keep it in the list. (An expired link
+        // is kept: it can be continued with a new one.)
+        if let Ok(lib) = Library::open() {
+            let _ = lib.update(|l| l.drop_if_never_started(id));
+        }
     }
     match result {
         Ok(path) => {
