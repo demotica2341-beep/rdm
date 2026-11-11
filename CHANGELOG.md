@@ -21,6 +21,9 @@ Notable changes to rdm. Versions follow [semantic versioning](https://semver.org
   right-click, a default speed, changing the speed of a running download,
   choosing the download folder in a system folder window, a folder per
   download, and **Open rdm** to see downloads in the manager.
+- **Speed changes take effect at once.** The engine swaps a running
+  download's limiter in place (`JobControl::set_rate_limit`), so nothing
+  is paused or reconnected.
 - **In the manager:** `/limit <#> <rate>` changes one download's speed
   while it runs; `/max` sets how many run at once, with a queue for the
   rest (3 by default); a link you copy is offered in the prompt and Tab

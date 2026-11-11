@@ -231,7 +231,7 @@ Using it:
 - **Right-click a link** and choose **Download with rdm**, then *Download
   (default speed)*, *At full speed*, or a limit.
 - **Change the speed of a running download** with the speed list on its entry
-  in the popup. It reconnects briefly and continues at the new speed.
+  in the popup. It takes effect at once, without dropping any connection.
 - **Default speed**, in the popup, applies to downloads taken over from the
   browser and to *Download (default speed)* in the right-click menu.
 - **Choose where files go.** *Settings ▸ Download folder ▸ Change…* opens a

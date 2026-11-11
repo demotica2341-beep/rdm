@@ -176,7 +176,7 @@ from <https://rustup.rs>.
 | --- | --- |
 | Toolbar popup, top | Paste a link, pick a speed (full speed, 10 MiB/s … 100 KiB/s, or *Custom…* like `750K`, `1.5M`), press **Download**. |
 | Toolbar popup, *Default speed* | Speed for downloads taken over from the browser and for *Download (default speed)* in the right-click menu. |
-| Toolbar popup, each download | Pause, resume, cancel, and a speed list that changes the speed while it runs (it reconnects briefly and continues at the new speed). |
+| Toolbar popup, each download | Pause, resume, cancel, and a speed list that changes the speed while it runs. It takes effect at once. |
 | Toolbar popup, *Save to* | Folder for this download: the download folder, a folder picked before, or *Choose another folder…* (opens a Windows folder window). |
 | Settings ▸ *Download folder ▸ Change…* | Makes a folder you pick in the folder window the default for browser downloads. |
 | Settings ▸ *Open the rdm window when a download starts* | Opens the download manager in a terminal each time you send a download. |

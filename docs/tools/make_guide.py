@@ -521,8 +521,8 @@ table(["To do this", "Do this"], [
     ["Right-click a link", "Choose <b>Download with rdm</b>, then <b>Download (default speed)</b>, "
                            "<b>At full speed</b>, or a <b>Limit to …</b> speed."],
     ["Change the speed of a download", "Use the speed list on its entry in the popup: before it starts, while "
-                                       "it runs, or while it's paused. It reconnects briefly and continues at "
-                                       "the new speed; the limit holds from the first second."],
+                                       "it runs, or while it's paused. It takes effect at once, without dropping "
+                                       "any connection."],
     ["Choose the download folder", "<b>Settings &gt; Download folder &gt; Change…</b> opens a Windows folder window. The "
                                    "folder you pick becomes the default. The setup page has the same button."],
     ["Save one download elsewhere", "Under <b>Save to</b> in the popup, pick a folder, or <b>Choose another "

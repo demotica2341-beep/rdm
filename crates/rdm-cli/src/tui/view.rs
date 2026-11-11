@@ -49,8 +49,66 @@ pub(super) fn render(app: &mut App, f: &mut Frame) {
     render_menu(app, f, input_area);
 }
 
+/// The welcome box, sized to the window. Below 48 columns the box would
+/// have to wrap, which breaks its border, so narrow windows get plain lines.
+fn welcome_lines(app: &App, width: u16) -> Vec<Line<'static>> {
+    let title = vec![
+        Span::styled("✻ ", Style::new().fg(ACCENT)),
+        Span::styled("Welcome to rdm", Style::new().add_modifier(Modifier::BOLD)),
+        Span::styled(format!("  v{}", env!("CARGO_PKG_VERSION")), dim()),
+    ];
+    let tips = [
+        "Paste a link and press Enter to download it.",
+        "Type / for commands, /help for keys.",
+    ];
+    let width = width as usize;
+    if width < 48 {
+        let mut lines = vec![Line::from(title)];
+        lines.extend(tips.iter().map(|t| Line::styled(*t, dim())));
+        lines.push(Line::styled(
+            format!(
+                "saving to {}",
+                short_path(&app.dir, width.saturating_sub(11).max(8))
+            ),
+            dim(),
+        ));
+        lines.push(Line::default());
+        return lines;
+    }
+    let w = (width - 2).min(58);
+    let edge = |l: &str, r: &str| Line::styled(format!("{l}{}{r}", "─".repeat(w)), Style::new().fg(ACCENT));
+    let row = |spans: Vec<Span<'static>>| {
+        let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+        let mut v = vec![Span::styled("│ ", Style::new().fg(ACCENT))];
+        v.extend(spans);
+        v.push(Span::raw(" ".repeat(w.saturating_sub(used + 1))));
+        v.push(Span::styled("│", Style::new().fg(ACCENT)));
+        Line::from(v)
+    };
+    vec![
+        edge("╭", "╮"),
+        row(title),
+        row(vec![]),
+        row(vec![Span::styled(tips[0], dim())]),
+        row(vec![Span::styled(tips[1], dim())]),
+        row(vec![]),
+        row(vec![Span::styled(
+            format!("saving to {}", short_path(&app.dir, w - 13)),
+            dim(),
+        )]),
+        edge("╰", "╯"),
+        Line::default(),
+    ]
+}
+
 fn render_log(app: &mut App, f: &mut Frame, area: Rect) {
-    let para = Paragraph::new(app.log.clone()).wrap(Wrap { trim: false });
+    let mut lines = if app.show_welcome {
+        welcome_lines(app, area.width)
+    } else {
+        Vec::new()
+    };
+    lines.extend(app.log.iter().cloned());
+    let para = Paragraph::new(lines).wrap(Wrap { trim: false });
     let total = para.line_count(area.width);
     let room = total.saturating_sub(area.height as usize);
     // Keep the scroll position inside what exists, so PgDn works at once

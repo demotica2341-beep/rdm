@@ -1,7 +1,7 @@
 //! How many downloads run at once, the queue of those waiting, and changing
 //! the speed of one download.
 
-use super::{Again, App};
+use super::App;
 use crate::human;
 use crate::library::Control;
 
@@ -111,16 +111,13 @@ impl App {
                 }
             })
             .map_err(|e| format!("Can't save the download list: {e:#}"))?;
-        let mut details = Vec::new();
-        if let Some(r) = self.running.get_mut(&id) {
-            // The engine fixes a job's limit when it starts: pause, and
-            // `on_done` starts it again at once from the saved progress.
-            r.again = Some(Again::Same);
-            r.pausing = true;
-            r.control.pause();
-            details.push("It reconnects for a moment and carries on at the new speed.".to_owned());
+        // A running download changes speed at once, connections and all;
+        // a stopped one uses the new limit when it is resumed.
+        if let Some(r) = self.running.get(&id) {
+            r.control
+                .set_rate_limit(limit.and_then(std::num::NonZeroU32::new));
         }
-        self.ok(format!("#{id} {name}: {shown}"), &details);
+        self.ok(format!("#{id} {name}: {shown}"), &[]);
         self.reload();
         Ok(())
     }

@@ -97,6 +97,38 @@ async fn first_screen_welcomes_and_shows_the_prompt() {
 }
 
 #[tokio::test]
+async fn the_welcome_box_fits_narrow_windows() {
+    let mut s = setup(&[]);
+    for width in [120u16, 60, 48, 47, 40, 30] {
+        let out = screen(&mut s.app, width, 24);
+        assert!(out.contains("Welcome to rdm"), "width {width}:\n{out}");
+        // Every border line is whole: a wrapped box would leave a row that
+        // starts with the tail of its top or bottom edge.
+        let broken = out
+            .lines()
+            .any(|l| l.starts_with('─') || l.trim() == "│" || l.trim() == "╮" || l.trim() == "╯");
+        assert!(!broken, "the box wrapped at width {width}:\n{out}");
+        // The first line tells which form it is. (The prompt at the bottom
+        // has rounded corners of its own, so look only there.)
+        let first = out.lines().next().unwrap_or_default();
+        if width >= 48 {
+            assert!(
+                first.starts_with('╭') && first.ends_with('╮'),
+                "width {width}:\n{out}"
+            );
+        } else {
+            assert!(first.starts_with('✻'), "width {width}:\n{out}");
+        }
+    }
+    // The folder shown follows /dir, and /clear removes the box.
+    let other = s.dir.join("games");
+    send(&mut s.app, &format!("/dir {}", other.display()));
+    assert!(screen(&mut s.app, 160, 24).contains("games"));
+    send(&mut s.app, "/clear");
+    assert!(!screen(&mut s.app, 120, 24).contains("Welcome to rdm"));
+}
+
+#[tokio::test]
 async fn panel_lists_unfinished_downloads_without_tokens() {
     let mut s = setup(&[]);
     with_samples(&mut s);
@@ -410,9 +442,9 @@ async fn the_speed_of_a_running_download_can_be_changed() {
         matches!(msg, Msg::Done(1, Ok(_)))
     })
     .await;
-    // It paused, started again from where it was, and finished unlimited.
-    assert_eq!(starts.len(), 2, "{starts:?}");
-    assert!(starts[1] > 0, "{starts:?}");
+    // The same job carried on and finished unlimited: it was not paused
+    // and started again. (8 MiB at 256 KiB/s would time this test out.)
+    assert_eq!(starts, vec![0]);
     assert_eq!(s.app.item(1).unwrap().status, Status::Done);
     assert_eq!(s.app.lib.load().unwrap().downloads[0].options.limit, None);
     let out = screen(&mut s.app, 120, 40);
