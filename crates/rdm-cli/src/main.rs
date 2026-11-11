@@ -12,6 +12,7 @@ use rdm_core::{Config, Downloader, Error, Event, NetConfig, NetworkPolicy, Reque
 
 pub(crate) use rdm_library as library;
 mod tui;
+mod update;
 
 use library::{Busy, Library, Options, Tracker};
 
@@ -23,11 +24,27 @@ use library::{Busy, Library, Options, Tracker};
 ///
 /// Run `rdm` without a URL to open the download manager, which lists every
 /// download and can pause, resume, and give a download a new link.
+#[derive(clap::Subcommand, Debug)]
+enum Cmd {
+    /// Update rdm to the latest release.
+    ///
+    /// Downloads the new programs, checks them against the release's
+    /// SHA-256 sums, and replaces the installed ones.
+    Update {
+        /// Only say whether a newer version exists.
+        #[arg(long)]
+        check: bool,
+    },
+}
+
 #[derive(Parser, Debug)]
 #[command(name = "rdm", version)]
 pub(crate) struct Args {
     /// URL to download (http or https). Omit it to open the download manager.
     url: Option<String>,
+
+    #[command(subcommand)]
+    command: Option<Cmd>,
 
     /// Folder to save into, or a full file path such as D:\Games\setup.rar.
     #[arg(
@@ -143,6 +160,8 @@ fn eta(secs: f64) -> String {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    // Before parsing: `--version` and `--help` exit inside the parser.
+    update::clean_up();
     let args = Args::parse_from(repair_args(std::env::args_os().collect()));
     if args.verbose > 0 {
         let level = if args.verbose == 1 {
@@ -156,7 +175,10 @@ async fn main() -> ExitCode {
             .init();
     }
     // The manager needs a terminal; from a script, a missing URL is a mistake.
-    if args.url.is_none() && !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+    if args.url.is_none()
+        && args.command.is_none()
+        && !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal())
+    {
         use clap::CommandFactory;
         Args::command()
             .error(
@@ -165,9 +187,10 @@ async fn main() -> ExitCode {
             )
             .exit();
     }
-    let result = match args.url.clone() {
-        Some(url) => run(args, url).await,
-        None => tui::run(args).await.map(|()| ExitCode::SUCCESS),
+    let result = match (&args.command, args.url.clone()) {
+        (Some(Cmd::Update { check }), _) => update::run(*check).await,
+        (None, Some(url)) => run(args, url).await,
+        (None, None) => tui::run(args).await.map(|()| ExitCode::SUCCESS),
     };
     match result {
         Ok(code) => code,

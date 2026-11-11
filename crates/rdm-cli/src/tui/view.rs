@@ -87,7 +87,15 @@ fn render_panel(app: &App, f: &mut Frame, area: Rect, items: &[&Item], more: usi
 
     let mut lines: Vec<Line> = items
         .iter()
-        .map(|it| panel_row(it, app.running.get(&it.entry.id), inner.width as usize, app.tick))
+        .map(|it| {
+            panel_row(
+                it,
+                app.running.get(&it.entry.id),
+                app.is_queued(it.entry.id),
+                inner.width as usize,
+                app.tick,
+            )
+        })
         .collect();
     if more > 0 {
         lines.push(Line::styled(format!("   … and {more} more  (/list)"), dim()));
@@ -97,8 +105,12 @@ fn render_panel(app: &App, f: &mut Frame, area: Rect, items: &[&Item], more: usi
 
 /// One download in the panel:
 /// `⠹ #3  name.rar   ███████░░░  78.4%  19.9 / 23.6 GiB   2.0 MiB/s  31m  downloading`
-fn panel_row(it: &Item, run: Option<&Run>, width: usize, tick: u64) -> Line<'static> {
-    let (label, color) = status_label(it, run);
+fn panel_row(it: &Item, run: Option<&Run>, queued: bool, width: usize, tick: u64) -> Line<'static> {
+    let (label, color) = if queued {
+        ("queued".to_owned(), Color::Gray)
+    } else {
+        status_label(it, run)
+    };
     let total = run.and_then(|r| r.total).or(it.entry.total);
     let bytes = it.bytes.unwrap_or(0);
     let downloading = it.status == Status::Downloading;
@@ -227,12 +239,25 @@ fn render_input(app: &App, f: &mut Frame, area: Rect) {
 
     let prompt = Span::styled("> ", Style::new().fg(ACCENT).add_modifier(Modifier::BOLD));
     if app.composer.is_empty() {
-        let placeholder = if app.quitting.is_some() {
-            "Pausing downloads…"
-        } else {
-            "Paste a link to download, or type / for commands"
+        let offered = app.offer.as_ref().filter(|_| app.quitting.is_none()).map(|url| {
+            let short = fit(
+                &super::redact(url),
+                (inner.width as usize).saturating_sub(48).max(16),
+            );
+            match app.offer_target() {
+                Some(id) => format!("Tab to continue #{id} with the link you copied: {short}"),
+                None => format!("Tab to download the link you copied: {short}"),
+            }
+        });
+        let (placeholder, style) = match &offered {
+            Some(text) => (text.as_str(), Style::new().fg(Color::Cyan)),
+            None if app.quitting.is_some() => ("Pausing downloads…", dim()),
+            None => ("Paste a link to download, or type / for commands", dim()),
         };
-        f.render_widget(Line::from(vec![prompt, Span::styled(placeholder, dim())]), inner);
+        f.render_widget(
+            Line::from(vec![prompt, Span::styled(placeholder.to_owned(), style)]),
+            inner,
+        );
         f.set_cursor_position((inner.x + 2, inner.y));
         return;
     }

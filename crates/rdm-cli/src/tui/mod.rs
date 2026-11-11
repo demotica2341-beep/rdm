@@ -7,8 +7,12 @@
 //! also shows downloads started with `rdm <link>` in other windows and ones
 //! cut off by closing the terminal or shutting down the PC.
 
+mod clipboard;
 mod command;
 mod composer;
+mod queue;
+mod remote;
+mod update;
 mod view;
 
 use std::collections::HashMap;
@@ -27,7 +31,7 @@ use tokio::sync::mpsc;
 
 use self::command::{COMMANDS, Command, Target};
 use self::composer::Composer;
-use crate::library::{Busy, Claim, Entry, Library, Options, Prefs, Source, Status, Tracker};
+use crate::library::{Busy, Claim, Control, Entry, Library, Options, Prefs, Source, Status, Tracker};
 use crate::{Args, engine_config, human};
 
 /// How long quitting waits for running downloads to save their progress.
@@ -41,6 +45,10 @@ enum Msg {
     Term(Term),
     Job(u64, Event),
     Done(u64, rdm_core::Result<PathBuf>),
+    /// A download link was copied to the clipboard.
+    Clipboard(String),
+    /// The answer to "is there a newer rdm?".
+    Update(update::Check),
 }
 
 pub async fn run(args: Args) -> Result<()> {
@@ -72,6 +80,8 @@ pub async fn run(args: Args) -> Result<()> {
     };
 
     let mut app = App::new(lib, dl, tx, &args);
+    clipboard::watch(app.tx.clone(), stop.clone(), app.clip_on.clone());
+    app.check_for_update(false);
     let mut terminal = ratatui::init();
     let _ = crossterm::execute!(std::io::stdout(), event::EnableBracketedPaste);
     let result = app.run(&mut terminal, &mut rx).await;
@@ -93,11 +103,17 @@ struct Run {
     /// The latest retry message, shown in the panel.
     note: Option<String>,
     pausing: bool,
-    /// Start again with this link once the pause completes.
-    relink: Option<String>,
+    /// Start again once the pause completes: with a new link, or with the
+    /// same one to apply a new speed limit.
+    again: Option<Again>,
     started: Instant,
     /// Bytes already on disk when this run began.
     from: u64,
+}
+
+enum Again {
+    Link(String),
+    Same,
 }
 
 /// One download, as the screen shows it.
@@ -145,6 +161,20 @@ struct App {
     /// Downloads already seen, to announce new ones from the browser.
     /// None until the first load, whose downloads are not news.
     seen_ids: Option<std::collections::HashSet<u64>>,
+    /// Downloads waiting for a free slot, in order, with a new link if
+    /// one was given.
+    queue: std::collections::VecDeque<(u64, Option<String>)>,
+    /// Downloads this window runs at once; 0 is no limit.
+    max_active: usize,
+    /// Browser downloads the host was asked to resume, and until when to
+    /// wait for it before resuming here instead.
+    handoffs: HashMap<u64, remote::Handoff>,
+    /// A link copied to the clipboard, offered in the prompt.
+    offer: Option<String>,
+    /// Links already offered or downloaded, so each is offered once.
+    offered: std::collections::HashSet<String>,
+    /// Whether the clipboard thread may read the clipboard (`/clipboard`).
+    clip_on: Arc<AtomicBool>,
 }
 
 // Styles shared by the log and the view.
@@ -194,7 +224,16 @@ impl App {
             last_reload: Instant::now() - Duration::from_secs(10),
             _open: open,
             seen_ids: None,
+            queue: Default::default(),
+            max_active: 0,
+            handoffs: HashMap::new(),
+            offer: None,
+            offered: Default::default(),
+            clip_on: Arc::new(AtomicBool::new(true)),
         };
+        app.clip_on
+            .store(app.prefs.clipboard.unwrap_or(true), Ordering::Relaxed);
+        app.max_active = app.prefs.max_active.unwrap_or(queue::DEFAULT_MAX_ACTIVE);
         app.reload();
         // Everything already in the list is old news.
         app.seen_ids = Some(app.items.iter().map(|i| i.entry.id).collect());
@@ -217,6 +256,7 @@ impl App {
             if self.last_reload.elapsed() >= Duration::from_secs(1) {
                 self.reload();
             }
+            self.check_handoffs();
             if let Some(t) = self.quitting
                 && (self.running.is_empty() || t.elapsed() > QUIT_GRACE)
             {
@@ -422,6 +462,8 @@ impl App {
             dir: Some(self.dir.clone()),
             limit: self.limit,
             connections: Some(self.connections),
+            max_active: Some(self.max_active),
+            ..self.prefs.clone()
         };
         if let Err(e) = self.lib.save_prefs(&self.prefs) {
             self.warn(format!("Couldn't save settings: {e:#}"), &[]);
@@ -489,7 +531,7 @@ impl App {
                 t,
                 "resume",
                 |i| !matches!(i.status, Status::Done | Status::Downloading),
-                |a, id| a.start(id, None),
+                Self::resume,
             ),
             Command::Link { id, url } => {
                 let id = match id {
@@ -532,6 +574,16 @@ impl App {
                 Ok(())
             }
             Command::Limit(l) => self.set_limit(l),
+            Command::LimitOne { id, rate } => self.known(id).and_then(|id| self.set_limit_one(id, &rate)),
+            Command::Max(n) => self.set_max(n),
+            Command::Clipboard(on) => {
+                self.set_clipboard(on);
+                Ok(())
+            }
+            Command::Update => {
+                self.check_for_update(true);
+                Ok(())
+            }
             Command::Connections(n) => self.set_connections(n),
             Command::Clear => {
                 self.log.clear();
@@ -600,7 +652,10 @@ impl App {
                 "Enter",
                 "run the line; a pasted link downloads into the current folder",
             ),
-            ("Tab", "complete a command"),
+            (
+                "Tab",
+                "complete a command, or take the copied link offered in the prompt",
+            ),
             ("↑ ↓", "pick from the command menu, or go through earlier lines"),
             ("PgUp PgDn", "scroll the log (Ctrl-End jumps to the bottom)"),
             ("Esc", "close the menu, or clear the line"),
@@ -684,6 +739,9 @@ impl App {
                 &[format!("{hint} first.")],
             );
         }
+        if self.must_wait(id, &new_url) {
+            return;
+        }
         let tracker = match Tracker::resume(&self.lib, id, new_url.as_deref(), entry.options.clone()) {
             Ok(t) => t,
             Err(e) => return self.error(format!("{e:#}"), &[]),
@@ -694,11 +752,9 @@ impl App {
         // server names the file differently now.
         req.file_name = entry.file_name.clone();
         req.connections = entry.options.connections.or(Some(self.connections));
-        req.rate_limit = entry
-            .options
-            .limit
-            .or(self.limit)
-            .and_then(std::num::NonZeroU32::new);
+        // The download's own limit. The default for new downloads was
+        // copied into it when it was added, so `/limit 3 off` really is off.
+        req.rate_limit = entry.options.limit.and_then(std::num::NonZeroU32::new);
         req.sequential = entry.options.sequential;
         req.sha256 = entry.options.sha256.clone();
 
@@ -724,7 +780,7 @@ impl App {
                 connections: 0,
                 note: None,
                 pausing: false,
-                relink: None,
+                again: None,
                 started: Instant::now(),
                 from: saved,
             },
@@ -759,6 +815,10 @@ impl App {
         if let Some(r) = self.running.get_mut(&id) {
             r.pausing = true;
             r.control.pause();
+        } else if self.unqueue(id) {
+            self.info(format!("#{id} {} taken out of the queue.", self.name(id)), &[]);
+        } else if self.in_browser(id) {
+            self.ask_browser(Control::Pause { id }, "pause");
         } else if let Some(item) = self.item(id).filter(|i| i.elsewhere) {
             let (where_, hint) = elsewhere_text(&item.entry);
             self.error(
@@ -773,7 +833,7 @@ impl App {
     fn relink(&mut self, id: u64, url: String) {
         if let Some(r) = self.running.get_mut(&id) {
             // Pause first; `on_done` starts it again with the new link.
-            r.relink = Some(url);
+            r.again = Some(Again::Link(url));
             r.pausing = true;
             r.control.pause();
             return;
@@ -787,6 +847,10 @@ impl App {
             // The engine deletes the partial file; `on_done` drops the entry.
             r.control.cancel();
             return;
+        }
+        self.unqueue(id);
+        if self.in_browser(id) {
+            return self.ask_browser(Control::Cancel { id }, "delete");
         }
         let Some(item) = self.item(id) else { return };
         if item.elsewhere {
@@ -931,6 +995,8 @@ impl App {
             r.control.pause();
         }
         self.quitting = Some(Instant::now());
+        self.queue.clear();
+        self.handoffs.clear();
         if !self.running.is_empty() {
             self.info(
                 "Pausing downloads and saving progress…",
@@ -946,6 +1012,8 @@ impl App {
             Msg::Term(t) => self.on_term(t),
             Msg::Job(id, ev) => self.on_job(id, ev),
             Msg::Done(id, result) => self.on_done(id, result),
+            Msg::Clipboard(text) => self.on_clipboard(text),
+            Msg::Update(check) => self.on_update(check),
         }
     }
 
@@ -1046,7 +1114,7 @@ impl App {
                 }
                 self.ok(format!("#{id} Finished {name} ({size})"), &d);
             }
-            Err(Error::Paused) if r.relink.is_some() => {}
+            Err(Error::Paused) if r.again.is_some() => {}
             Err(Error::Paused) => self.note(
                 "‖",
                 Color::Yellow,
@@ -1054,6 +1122,20 @@ impl App {
                 &[format!("/resume {id} to continue")],
             ),
             Err(Error::Cancelled) => self.ok(format!("Deleted #{id} {name} and its partial file"), &[]),
+            Err(e @ Error::LinkExpired(_))
+                if self.item(id).is_some_and(|i| i.entry.source == Source::Browser) =>
+            {
+                // The browser sent its login cookies with this download.
+                // They are never saved, so this window can't send them.
+                self.error(
+                    format!("#{id} {name}: {e}"),
+                    &[
+                        "This download came from the browser and may need your login there.".into(),
+                        "Resume it from the rdm button in the browser. Your progress is kept.".into(),
+                        format!("If the link itself expired: /link {id} <new link>"),
+                    ],
+                )
+            }
             Err(e @ Error::LinkExpired(_)) => self.error(
                 format!("#{id} {name}: {e}"),
                 &[
@@ -1067,10 +1149,16 @@ impl App {
             ),
         }
         self.reload();
-        if let (Some(url), Err(Error::Paused), None) = (r.relink.take(), &result, self.quitting) {
-            self.info(format!("#{id} New link for {name}"), &[]);
-            self.start(id, Some(url));
+        match (r.again.take(), &result, self.quitting) {
+            (Some(Again::Link(url)), Err(Error::Paused), None) => {
+                self.info(format!("#{id} New link for {name}"), &[]);
+                self.start(id, Some(url));
+            }
+            (Some(Again::Same), Err(Error::Paused), None) => self.start(id, None),
+            _ => {}
         }
+        // A slot is free: start the next one that was waiting.
+        self.start_queued();
     }
 
     fn on_term(&mut self, t: Term) {
@@ -1111,6 +1199,7 @@ impl App {
             }
             KeyCode::Enter => self.submit(),
             KeyCode::Tab if menu_open => self.composer.complete(),
+            KeyCode::Tab if self.composer.is_empty() && self.offer.is_some() => self.accept_offer(),
             KeyCode::Up => self.composer.up(),
             KeyCode::Down => self.composer.down(),
             KeyCode::PageUp => self.scroll = self.scroll.saturating_add(10),
@@ -1121,6 +1210,7 @@ impl App {
                 self.log.clear();
                 self.scroll = 0;
             }
+            KeyCode::Esc if self.composer.is_empty() && self.offer.is_some() => self.offer = None,
             KeyCode::Esc => self.composer.clear(),
             KeyCode::Char('?') if self.composer.is_empty() => self.exec(Command::Help),
             _ => {

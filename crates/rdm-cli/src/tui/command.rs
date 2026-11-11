@@ -74,8 +74,14 @@ pub const COMMANDS: &[Spec] = &[
     },
     Spec {
         name: "/limit",
-        args: "[rate|off]",
-        about: "Show or set the speed limit, e.g. 2M or 500K",
+        args: "[#] [rate|off]",
+        about: "Speed limit for new downloads, or for download # right now",
+        aliases: &["/speed"],
+    },
+    Spec {
+        name: "/max",
+        args: "[n|off]",
+        about: "Show or set how many downloads run at once",
         aliases: &[],
     },
     Spec {
@@ -83,6 +89,18 @@ pub const COMMANDS: &[Spec] = &[
         args: "[n]",
         about: "Show or set connections per new download",
         aliases: &["/conn"],
+    },
+    Spec {
+        name: "/clipboard",
+        args: "[on|off]",
+        about: "Offer download links you copy (Tab accepts)",
+        aliases: &[],
+    },
+    Spec {
+        name: "/update",
+        args: "",
+        about: "Check for a newer version of rdm",
+        aliases: &[],
     },
     Spec {
         name: "/clear",
@@ -115,17 +133,31 @@ pub enum Target {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    Download { url: String, dir: Option<PathBuf> },
+    Download {
+        url: String,
+        dir: Option<PathBuf>,
+    },
     List,
     Pause(Target),
     Resume(Target),
-    Link { id: Option<u64>, url: String },
+    Link {
+        id: Option<u64>,
+        url: String,
+    },
     Delete(u64),
     Forget(u64),
     Prune,
     Open(Option<u64>),
     Dir(Option<String>),
     Limit(Option<String>),
+    /// Change the speed of one download, even while it runs.
+    LimitOne {
+        id: u64,
+        rate: String,
+    },
+    Max(Option<String>),
+    Clipboard(Option<bool>),
+    Update,
     Connections(Option<String>),
     Clear,
     Help,
@@ -250,7 +282,27 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "/open" if rest.is_empty() => Ok(Command::Open(None)),
         "/open" => number(rest).map(|n| Command::Open(Some(n))),
         "/dir" => Ok(Command::Dir(opt())),
-        "/limit" => Ok(Command::Limit(opt())),
+        "/limit" => {
+            // `/limit 2M` is the default for new downloads; `/limit 3 2M`
+            // (or `#3 2M`) changes download 3 now.
+            let (a, b) = first_word(rest);
+            if b.is_empty() {
+                Ok(Command::Limit(opt()))
+            } else {
+                Ok(Command::LimitOne {
+                    id: number(a)?,
+                    rate: unquote(b).to_owned(),
+                })
+            }
+        }
+        "/max" => Ok(Command::Max(opt())),
+        "/clipboard" => match rest.to_ascii_lowercase().as_str() {
+            "" => Ok(Command::Clipboard(None)),
+            "on" | "yes" => Ok(Command::Clipboard(Some(true))),
+            "off" | "no" => Ok(Command::Clipboard(Some(false))),
+            _ => Err(usage()),
+        },
+        "/update" => no_args(Command::Update),
         "/connections" => Ok(Command::Connections(opt())),
         "/clear" => no_args(Command::Clear),
         "/help" => Ok(Command::Help),
@@ -326,6 +378,25 @@ mod tests {
         assert_eq!(parse("/rm 7"), Ok(Command::Delete(7)));
         assert!(parse("/delete").is_err());
         assert_eq!(parse("/limit 2M"), Ok(Command::Limit(Some("2M".into()))));
+        assert_eq!(
+            parse("/limit #3 2M"),
+            Ok(Command::LimitOne {
+                id: 3,
+                rate: "2M".into()
+            })
+        );
+        assert_eq!(
+            parse("/speed 3 off"),
+            Ok(Command::LimitOne {
+                id: 3,
+                rate: "off".into()
+            })
+        );
+        assert!(parse("/limit x 2M").is_err());
+        assert_eq!(parse("/max 2"), Ok(Command::Max(Some("2".into()))));
+        assert_eq!(parse("/clipboard off"), Ok(Command::Clipboard(Some(false))));
+        assert!(parse("/clipboard maybe").is_err());
+        assert_eq!(parse("/update"), Ok(Command::Update));
         assert_eq!(parse("/dir"), Ok(Command::Dir(None)));
         assert_eq!(parse("/exit"), Ok(Command::Quit));
         assert!(parse("/nope").is_err());

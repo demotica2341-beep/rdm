@@ -211,9 +211,10 @@ async fn downloads_sent_from_the_browser_appear_live() {
     assert!(out.contains("in browser"), "{out}");
     assert!(!out.contains("secret"), "{out}");
 
-    // It runs in the browser host, so the manager says where to pause it.
+    // It runs in the browser host, so the manager asks the host to pause it.
     send(&mut s.app, "/pause 1");
-    assert!(screen(&mut s.app, 120, 30).contains("running in the browser"));
+    assert!(screen(&mut s.app, 120, 30).contains("Asked the browser to pause game.rar"));
+    assert_eq!(s.app.lib.take_controls(|_| true), vec![Control::Pause { id: 1 }]);
 
     // Announced once, not on every reload.
     s.app.reload();
@@ -324,4 +325,301 @@ async fn download_pause_expire_and_continue_with_a_new_link() {
     let got = std::fs::read(s.dir.join("file")).unwrap();
     use sha2::Digest;
     assert_eq!(hex::encode(sha2::Sha256::digest(&got)), srv.sha256());
+}
+
+// ---- queue, speed, browser control, clipboard, updates --------------------
+
+fn slow_server() -> rdm_testserver::Behavior {
+    rdm_testserver::Behavior {
+        throttle: Some(256 << 10),
+        ..rdm_testserver::Behavior::sized(8 << 20)
+    }
+}
+
+/// Pumps until download `id` reports being done (paused, finished, failed).
+async fn until_done(s: &mut Setup, id: u64) {
+    pump(s, |_, msg| matches!(msg, Msg::Done(d, _) if *d == id)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_so_many_run_at_once_and_the_rest_wait_their_turn() {
+    let srv = rdm_testserver::TestServer::start(slow_server()).await;
+    let mut s = setup(&["--allow-private"]);
+    send(&mut s.app, "/max 1");
+    send(&mut s.app, &srv.url("/file/a.bin"));
+    send(&mut s.app, &srv.url("/file/b.bin"));
+    assert_eq!(s.app.running.len(), 1);
+    assert!(s.app.running.contains_key(&1));
+    assert!(s.app.is_queued(2));
+    let out = screen(&mut s.app, 120, 30);
+    assert!(
+        out.contains("waiting for a free slot") && out.contains("queued"),
+        "{out}"
+    );
+
+    // The first one stops: the second starts by itself.
+    pump(&mut s, |app, msg| {
+        if let Msg::Job(1, Event::Progress(p)) = msg
+            && p.downloaded > 0
+            && !app.running.values().any(|r| r.pausing)
+        {
+            send(app, "/pause 1");
+        }
+        matches!(msg, Msg::Done(1, _))
+    })
+    .await;
+    assert!(
+        s.app.running.contains_key(&2),
+        "the queued download did not start"
+    );
+    assert!(!s.app.is_queued(2));
+
+    // Pausing a queued download just takes it out of the queue.
+    send(&mut s.app, "/resume 1");
+    assert!(s.app.is_queued(1));
+    send(&mut s.app, "/pause 1");
+    assert!(!s.app.is_queued(1));
+    assert!(screen(&mut s.app, 120, 40).contains("taken out of the queue"));
+
+    // No limit: everything runs.
+    send(&mut s.app, "/max off");
+    send(&mut s.app, "/resume 1");
+    assert_eq!(s.app.running.len(), 2);
+    assert_eq!(s.app.lib.prefs().max_active, Some(0));
+    send(&mut s.app, "/pause all");
+    until_done(&mut s, 1).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_speed_of_a_running_download_can_be_changed() {
+    let srv = rdm_testserver::TestServer::start(rdm_testserver::Behavior::sized(8 << 20)).await;
+    let mut s = setup(&["--allow-private", "--limit", "256K"]);
+    send(&mut s.app, &srv.file_url());
+    let mut starts = Vec::new();
+    let mut changed = false;
+    pump(&mut s, |app, msg| {
+        match msg {
+            Msg::Job(1, Event::Started { resumed_from, .. }) => starts.push(*resumed_from),
+            Msg::Job(1, Event::Progress(p)) if p.downloaded > 0 && !changed => {
+                changed = true;
+                // Lift the limit while it runs.
+                send(app, "/limit 1 off");
+            }
+            _ => {}
+        }
+        matches!(msg, Msg::Done(1, Ok(_)))
+    })
+    .await;
+    // It paused, started again from where it was, and finished unlimited.
+    assert_eq!(starts.len(), 2, "{starts:?}");
+    assert!(starts[1] > 0, "{starts:?}");
+    assert_eq!(s.app.item(1).unwrap().status, Status::Done);
+    assert_eq!(s.app.lib.load().unwrap().downloads[0].options.limit, None);
+    let out = screen(&mut s.app, 120, 40);
+    assert!(out.contains("#1 file: full speed"), "{out}");
+    assert!(
+        !out.contains("Paused file"),
+        "a speed change must not report a pause:\n{out}"
+    );
+    send(&mut s.app, "/limit 1 fast");
+    assert!(screen(&mut s.app, 120, 40).contains("invalid rate"));
+}
+
+#[tokio::test]
+async fn browser_downloads_are_controlled_through_the_host() {
+    let mut s = setup(&[]);
+    let tracker = crate::library::Tracker::begin_from(
+        &s.app.lib,
+        Source::Browser,
+        "https://site.example/d/game.rar",
+        &s.dir,
+        None,
+        Options::default(),
+    )
+    .unwrap();
+    tracker.started("game.rar", Some(4 << 30)).unwrap();
+    s.app.reload();
+    let take = |app: &App| app.lib.take_controls(|_| true);
+
+    send(&mut s.app, "/pause 1");
+    assert_eq!(take(&s.app), vec![Control::Pause { id: 1 }]);
+    assert!(screen(&mut s.app, 120, 30).contains("Asked the browser to pause game.rar"));
+
+    send(&mut s.app, "/limit 1 2M");
+    assert_eq!(
+        take(&s.app),
+        vec![Control::SetLimit {
+            id: 1,
+            limit: Some(2 << 20)
+        }]
+    );
+
+    send(&mut s.app, "/delete 1");
+    s.app.on_key(key(KeyCode::Char('y')));
+    assert_eq!(take(&s.app), vec![Control::Cancel { id: 1 }]);
+    // The host does the deleting; this window leaves the entry alone.
+    assert!(s.app.item(1).is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resuming_a_browser_download_goes_to_the_browser_first() {
+    let srv = rdm_testserver::TestServer::start(slow_server()).await;
+    let mut s = setup(&["--allow-private"]);
+    let begin = |lib: &Library, url: String, dir: &Path, name: &str| {
+        let t =
+            crate::library::Tracker::begin_from(lib, Source::Browser, &url, dir, None, Options::default())
+                .unwrap();
+        t.started(name, Some(8 << 20)).unwrap();
+        t.finish(&Err(Error::Paused));
+    };
+    begin(&s.app.lib, srv.url("/file/a.bin"), &s.dir, "a.bin");
+    begin(&s.app.lib, srv.url("/file/b.bin"), &s.dir, "b.bin");
+    s.app.reload();
+
+    // #1: the browser host is there and takes the request.
+    send(&mut s.app, "/resume 1");
+    assert!(
+        s.app.running.is_empty(),
+        "started here instead of asking the browser"
+    );
+    assert_eq!(
+        s.app.lib.take_controls(|id| id == 1),
+        vec![Control::Resume { id: 1 }]
+    );
+    let host = crate::library::Tracker::resume(&s.app.lib, 1, None, Options::default()).unwrap();
+    s.app.check_handoffs();
+    assert!(s.app.handoffs.is_empty());
+    assert!(s.app.running.is_empty());
+    assert!(screen(&mut s.app, 120, 30).contains("#1 a.bin resumed in the browser"));
+    drop(host);
+
+    // #2: no browser is open, so nobody takes it and it resumes here.
+    send(&mut s.app, "/resume 2");
+    assert!(s.app.running.is_empty());
+    s.app.check_handoffs();
+    assert!(s.app.running.is_empty(), "gave up on the browser at once");
+    s.app.handoffs.get_mut(&2).unwrap().until = Instant::now();
+    s.app.check_handoffs();
+    assert!(s.app.running.contains_key(&2));
+    assert!(
+        s.app.lib.take_controls(|_| true).is_empty(),
+        "the request was left behind"
+    );
+    send(&mut s.app, "/pause 2");
+    until_done(&mut s, 2).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_browser_download_that_needs_the_login_says_so() {
+    let srv = rdm_testserver::TestServer::start(rdm_testserver::Behavior {
+        require_cookie: Some("session=1".into()),
+        ..rdm_testserver::Behavior::sized(1 << 20)
+    })
+    .await;
+    let mut s = setup(&["--allow-private"]);
+    let t = crate::library::Tracker::begin_from(
+        &s.app.lib,
+        Source::Browser,
+        &srv.file_url(),
+        &s.dir,
+        None,
+        Options::default(),
+    )
+    .unwrap();
+    t.started("file", Some(1 << 20)).unwrap();
+    t.finish(&Err(Error::Paused));
+    s.app.reload();
+    // No browser answers, so it resumes here, without the browser cookies.
+    send(&mut s.app, "/resume 1");
+    s.app.handoffs.get_mut(&1).unwrap().until = Instant::now();
+    s.app.check_handoffs();
+    until_done(&mut s, 1).await;
+    let out = screen(&mut s.app, 120, 40);
+    assert!(
+        out.contains("came from the browser and may need your login"),
+        "{out}"
+    );
+    assert!(
+        out.contains("Resume it from the rdm button in the browser"),
+        "{out}"
+    );
+}
+
+#[tokio::test]
+async fn a_copied_link_is_offered_and_tab_takes_it() {
+    let mut s = setup(&[]);
+    let link = "https://site.example/d/new.iso?token=secret";
+    s.app.on_msg(Msg::Clipboard(link.into()));
+    let out = screen(&mut s.app, 120, 24);
+    assert!(
+        out.contains("Tab to download the link you copied: https://site.example/d/new.iso"),
+        "{out}"
+    );
+    assert!(!out.contains("secret"), "{out}");
+    s.app.on_key(key(KeyCode::Tab));
+    assert_eq!(s.app.composer.text(), link);
+    assert!(s.app.offer.is_none());
+    // Nothing downloads until Enter; and the same link is offered once.
+    assert!(s.app.items.is_empty());
+    s.app.on_key(key(KeyCode::Esc));
+    s.app.on_msg(Msg::Clipboard(link.into()));
+    assert!(s.app.offer.is_none());
+
+    // Esc dismisses an offer.
+    s.app.on_msg(Msg::Clipboard("https://site.example/other".into()));
+    s.app.on_key(key(KeyCode::Esc));
+    assert!(s.app.offer.is_none());
+
+    // With one download waiting for a new link, the offer is to continue it.
+    with_samples(&mut s);
+    s.app.on_msg(Msg::Clipboard("https://site.example/fresh".into()));
+    assert!(screen(&mut s.app, 120, 24).contains("Tab to continue #2 with the link you copied"));
+    s.app.on_key(key(KeyCode::Tab));
+    assert_eq!(s.app.composer.text(), "/link 2 https://site.example/fresh");
+    s.app.on_key(key(KeyCode::Esc));
+
+    // A link that is already in the list is not offered.
+    s.app
+        .on_msg(Msg::Clipboard("https://host/d/big.iso?token=secret".into()));
+    assert!(s.app.offer.is_none());
+
+    // Off means off, and it is remembered.
+    send(&mut s.app, "/clipboard off");
+    s.app
+        .on_msg(Msg::Clipboard("https://site.example/another".into()));
+    assert!(s.app.offer.is_none());
+    assert_eq!(s.app.lib.prefs().clipboard, Some(false));
+    assert!(!s.app.clip_on.load(Ordering::Relaxed));
+}
+
+#[tokio::test]
+async fn a_newer_version_is_announced_and_failures_stay_quiet() {
+    let mut s = setup(&[]);
+    // An automatic look that fails, or finds nothing, says nothing.
+    s.app
+        .on_msg(Msg::Update(App::update_answer(false, Err("offline".into()))));
+    s.app.on_msg(Msg::Update(App::update_answer(false, Ok(None))));
+    let out = screen(&mut s.app, 120, 30);
+    assert!(
+        !out.contains("offline") && !out.contains("latest version"),
+        "{out}"
+    );
+
+    s.app
+        .on_msg(Msg::Update(App::update_answer(false, Ok(Some("9.9.9".into())))));
+    let out = screen(&mut s.app, 120, 30);
+    assert!(
+        out.contains("rdm 9.9.9 is available") && out.contains("rdm update"),
+        "{out}"
+    );
+
+    // Asked for: it answers either way.
+    s.app.on_msg(Msg::Update(App::update_answer(true, Ok(None))));
+    s.app
+        .on_msg(Msg::Update(App::update_answer(true, Err("offline".into()))));
+    let out = screen(&mut s.app, 120, 40);
+    assert!(
+        out.contains("is the latest version") && out.contains("Couldn't check for updates: offline"),
+        "{out}"
+    );
 }
