@@ -865,6 +865,58 @@ async fn rate_limit_holds_from_the_first_second() {
 }
 
 #[tokio::test]
+async fn the_speed_limit_can_be_changed_while_downloading() {
+    // Lifting a limit: 8 MiB at 256 KiB/s would take half a minute.
+    let srv = TestServer::start(Behavior::sized(8 << 20)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let start = Instant::now();
+    let mut lifted = false;
+    let out = run_with(
+        &dl(cfg()),
+        Request::new(srv.file_url(), dir.path()).rate_limit(NonZeroU32::new(256 << 10).unwrap()),
+        |ev, c| {
+            if let Event::Progress(p) = ev
+                && p.downloaded > 0
+                && !lifted
+            {
+                lifted = true;
+                c.set_rate_limit(None);
+            }
+        },
+    )
+    .await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+    // The same job carried on: it was not paused and started again.
+    assert_eq!(out.count(|e| matches!(e, Event::Started { .. })), 1);
+
+    // Imposing a limit on an unlimited download.
+    let srv = TestServer::start(Behavior::sized(64 << 20)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut set_at: Option<(Instant, u64)> = None;
+    let mut after = None;
+    let out = run_with(&dl(cfg()), Request::new(srv.file_url(), dir.path()), |ev, c| {
+        let Event::Progress(p) = ev else { return };
+        match set_at {
+            None if p.downloaded > 0 => {
+                c.set_rate_limit(NonZeroU32::new(1 << 20));
+                set_at = Some((Instant::now(), p.downloaded));
+            }
+            Some((t, at)) if t.elapsed() >= Duration::from_secs(2) && after.is_none() => {
+                after = Some(p.downloaded - at);
+                c.pause();
+            }
+            _ => {}
+        }
+    })
+    .await;
+    assert!(matches!(out.result, Err(Error::Paused)), "{:?}", out.result);
+    // Two seconds at 1 MiB/s, plus what was already in flight when it was set.
+    let got = after.unwrap();
+    assert!(got < 6 << 20, "{got} bytes in 2 s after limiting to 1 MiB/s");
+}
+
+#[tokio::test]
 async fn adaptive_adds_connections_when_it_helps() {
     let srv = TestServer::start(Behavior {
         throttle: Some(1 << 20),

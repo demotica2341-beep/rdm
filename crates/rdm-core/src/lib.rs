@@ -228,11 +228,20 @@ const STOP_CANCEL: u8 = 2;
 pub struct JobControl {
     token: CancellationToken,
     mode: Arc<AtomicU8>,
+    rate: Arc<worker::RateSlot>,
 }
 
 impl JobControl {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Changes the job's speed limit while it runs: bytes per second, or
+    /// `None` for no limit. It takes effect within a fraction of a second
+    /// and keeps every connection open. A job starts with its request's
+    /// `rate_limit`, so call this after the job has started.
+    pub fn set_rate_limit(&self, bytes_per_sec: Option<NonZeroU32>) {
+        self.rate.set(bytes_per_sec);
     }
 
     /// Stops the job and keeps the partial file and state for a later resume.

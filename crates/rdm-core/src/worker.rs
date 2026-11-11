@@ -129,7 +129,10 @@ pub(crate) struct Ctx {
     pub opts: Options,
     pub stop: CancellationToken,
     pub events: Option<EventSender>,
+    /// Limits shared with other jobs (the downloader's global limit).
     pub limiters: Vec<Arc<DefaultDirectRateLimiter>>,
+    /// This job's own limit, changeable through [`crate::JobControl`].
+    pub rate: Arc<RateSlot>,
     pub host_sem: Arc<Semaphore>,
     pub target: AtomicUsize,
     pub active: AtomicUsize,
@@ -483,7 +486,7 @@ async fn stream_segment(ctx: &Ctx, i: usize, resp: reqwest::Response, from: u64)
             let s = &t.segs[i];
             (chunk.len() as u64).min(s.end - s.claimed) as usize
         };
-        throttle(&ctx.limiters, want).await;
+        throttle(&ctx.limiters, &ctx.rate, want).await;
         // Another worker may have taken over the tail of this segment while
         // we waited, so check the end again before claiming.
         let (take, reached_end, restart) = {
@@ -546,8 +549,27 @@ async fn flush(ctx: &Ctx, i: usize, buf: &mut Vec<u8>, off: &mut u64) -> Result<
 /// this large, so a single request can always be satisfied.
 const LIMIT_STEP: u32 = 16 * 1024;
 
-/// Waits until every rate limiter allows `n` more bytes.
-pub(crate) async fn throttle(limiters: &[Arc<DefaultDirectRateLimiter>], n: usize) {
+/// A job's own speed limit, which can be changed while the job runs.
+///
+/// Workers ask the slot for the current limiter before every small step, so
+/// a new limit takes effect within one step and no connection is dropped.
+#[derive(Default)]
+pub(crate) struct RateSlot(RwLock<Option<Arc<DefaultDirectRateLimiter>>>);
+
+impl RateSlot {
+    /// Sets the limit in bytes per second; `None` removes it.
+    pub fn set(&self, rate: Option<NonZeroU32>) {
+        *self.0.write().expect("rate lock") = rate.map(make_limiter);
+    }
+
+    fn get(&self) -> Option<Arc<DefaultDirectRateLimiter>> {
+        self.0.read().expect("rate lock").clone()
+    }
+}
+
+/// Waits until the shared limiters and the job's own limit allow `n` more
+/// bytes.
+pub(crate) async fn throttle(limiters: &[Arc<DefaultDirectRateLimiter>], rate: &RateSlot, n: usize) {
     for lim in limiters {
         let mut left = n as u32;
         while left > 0 {
@@ -555,6 +577,18 @@ pub(crate) async fn throttle(limiters: &[Arc<DefaultDirectRateLimiter>], n: usiz
             let _ = lim.until_n_ready(NonZeroU32::new(step).expect("nonzero")).await;
             left -= step;
         }
+    }
+    let mut left = n as u32;
+    while left > 0 {
+        let step = left.min(LIMIT_STEP);
+        // Looked up for every step: the limit may have just changed.
+        match rate.get() {
+            Some(lim) => {
+                let _ = lim.until_n_ready(NonZeroU32::new(step).expect("nonzero")).await;
+            }
+            None => return,
+        }
+        left -= step;
     }
 }
 

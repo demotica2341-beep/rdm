@@ -44,8 +44,8 @@ pub enum Incoming {
     /// Opens the rdm download manager in a terminal window, unless one is
     /// open already.
     OpenTui,
-    /// Changes the speed limit of a download. A running download continues
-    /// at the new speed after a brief reconnect; a stopped one uses it when
+    /// Changes the speed limit of a download. A running download changes
+    /// speed at once, keeping its connections; a stopped one uses it when
     /// resumed. `null` means full speed.
     SetLimit { id: String, rate_limit: Option<u64> },
     /// Stops a download and keeps its partial data.
