@@ -16,6 +16,13 @@ pub struct Backoff {
     /// Upper bound for a server-supplied `Retry-After`, so a hostile server
     /// cannot park the download forever.
     pub max_retry_after: Duration,
+    /// How long network failures (no connection, stalled, cut off) are
+    /// retried before giving up. They are judged by time, not by count: a
+    /// router restart or a Wi-Fi drop fails many attempts in a row within a
+    /// minute or two and then goes away by itself.
+    pub network_retry_for: Duration,
+    /// Upper bound for the delay between retries of network failures.
+    pub network_cap: Duration,
 }
 
 impl Default for Backoff {
@@ -25,6 +32,8 @@ impl Default for Backoff {
             cap: Duration::from_secs(30),
             max_attempts: 8,
             max_retry_after: Duration::from_secs(300),
+            network_retry_for: Duration::from_secs(30 * 60),
+            network_cap: Duration::from_secs(60),
         }
     }
 }
@@ -35,13 +44,17 @@ impl Backoff {
     /// Uses "equal jitter": half the exponential delay is fixed, the other half
     /// is random, so retries spread out without collapsing to zero.
     pub fn delay(&self, attempt: u32, retry_after: Option<Duration>) -> Duration {
+        self.delay_capped(attempt, retry_after, self.cap)
+    }
+
+    fn delay_capped(&self, attempt: u32, retry_after: Option<Duration>, cap: Duration) -> Duration {
         let exp = self
             .base
             .saturating_mul(
                 1u32.checked_shl(attempt.saturating_sub(1).min(31))
                     .unwrap_or(u32::MAX),
             )
-            .min(self.cap);
+            .min(cap);
         let half = exp / 2;
         let jitter = half.mul_f64(rand::random::<f64>());
         let computed = half + jitter;
@@ -49,6 +62,54 @@ impl Backoff {
             Some(ra) => ra.min(self.max_retry_after).max(computed),
             None => computed,
         }
+    }
+}
+
+/// Failures of the connection itself, as opposed to an answer from the
+/// server. These usually mean the network is down for a while.
+pub fn is_network(err: &Error) -> bool {
+    matches!(
+        err,
+        Error::Network(_) | Error::Stalled(_) | Error::BodyEndedEarly { .. }
+    )
+}
+
+/// Failures in a row for one unit of work (a segment, the probe, a single
+/// stream), and the decision whether to try again.
+#[derive(Debug, Clone, Default)]
+pub struct Retries {
+    /// All failures in a row; sets the backoff delay.
+    streak: u32,
+    /// Failures in a row that were answers from the server (5xx, 429, bad
+    /// range). Limited by count.
+    server: u32,
+    /// When the current run of failures began. Limits network failures.
+    since: Option<std::time::Instant>,
+}
+
+impl Retries {
+    /// Progress was made: the next failure starts a new run.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Records a retryable failure. Returns the attempt number and the delay
+    /// before the next try, or `None` to give up.
+    pub fn next(&mut self, b: &Backoff, err: &Error) -> Option<(u32, Duration)> {
+        self.streak += 1;
+        let since = *self.since.get_or_insert_with(std::time::Instant::now);
+        if is_network(err) {
+            if since.elapsed() >= b.network_retry_for {
+                return None;
+            }
+            let delay = b.delay_capped(self.streak, None, b.network_cap);
+            return Some((self.streak, delay));
+        }
+        self.server += 1;
+        if self.server >= b.max_attempts {
+            return None;
+        }
+        Some((self.streak, b.delay(self.server, err.retry_after())))
     }
 }
 
@@ -107,6 +168,52 @@ mod tests {
             assert!(d >= exp / 2 && d <= exp, "attempt {attempt}: {d:?} vs {exp:?}");
         }
         assert!(b.delay(30, None) <= b.cap);
+    }
+
+    #[test]
+    fn network_failures_are_limited_by_time_and_server_errors_by_count() {
+        let b = Backoff {
+            base: Duration::from_millis(1),
+            cap: Duration::from_millis(2),
+            max_attempts: 3,
+            network_retry_for: Duration::from_millis(60),
+            network_cap: Duration::from_millis(2),
+            ..Backoff::default()
+        };
+        let stalled = Error::Stalled(Duration::from_secs(1));
+        let busy = Error::HttpStatus {
+            status: 503,
+            retry_after: None,
+        };
+
+        // Far more network failures than `max_attempts`, all retried...
+        let mut r = Retries::default();
+        for _ in 0..20 {
+            assert!(r.next(&b, &stalled).is_some());
+        }
+        // ...until they have gone on for `network_retry_for`.
+        std::thread::sleep(Duration::from_millis(70));
+        assert!(r.next(&b, &stalled).is_none());
+
+        // Server errors: the third in a row gives up, as before.
+        let mut r = Retries::default();
+        assert!(r.next(&b, &busy).is_some());
+        assert!(r.next(&b, &busy).is_some());
+        assert!(r.next(&b, &busy).is_none());
+
+        // An outage before them doesn't use up the server-error allowance.
+        let mut r = Retries::default();
+        for _ in 0..10 {
+            r.next(&b, &stalled);
+        }
+        assert!(r.next(&b, &busy).is_some());
+
+        // Progress starts the clock again.
+        let mut r = Retries::default();
+        r.next(&b, &stalled);
+        std::thread::sleep(Duration::from_millis(70));
+        r.reset();
+        assert!(r.next(&b, &stalled).is_some());
     }
 
     #[test]

@@ -17,7 +17,7 @@ use crate::event::{Event, Progress};
 use crate::net::{check_url, redact, status_error};
 use crate::plan::{plan, plan_fixed};
 use crate::probe::{ProbeResult, name_from_url, probe};
-use crate::retry::{ErrorClass, classify};
+use crate::retry::{ErrorClass, Retries, classify};
 use crate::sink::{LocalFile, Sink, canonical_dir, part_path, path_in_dir, sanitize_filename, unique_name};
 use crate::state::{STATE_VERSION, SegmentState, State, state_path, url_id};
 use crate::worker::{self, Ctx, Options, Seg, Table};
@@ -126,6 +126,9 @@ async fn run_inner(
 async fn probe_with_retries(env: &Env<'_>, url: &Url) -> Result<ProbeResult> {
     let backoff = &env.cfg().backoff;
     let mut url = url.clone();
+    // The first request is limited by count even for network errors: a
+    // mistyped or dead address should fail in seconds, not after the long
+    // outage allowance a download in progress gets.
     let mut attempt = 0;
     let mut refreshes = 0;
     loop {
@@ -854,7 +857,7 @@ async fn run_single(env: &Env<'_>, probe: &ProbeResult, name: &str, final_path: 
     let backoff = &cfg.backoff;
     let resumable = probe.ranges_unknown_size;
     let mut pos = 0u64;
-    let mut attempt = 0;
+    let mut retries = Retries::default();
     let result = loop {
         let (url, url_gen) = ctx.current_url();
         let before = pos;
@@ -864,18 +867,16 @@ async fn run_single(env: &Env<'_>, probe: &ProbeResult, name: &str, final_path: 
             Err(e) => e,
         };
         if resumable && pos > before {
-            attempt = 0; // progress was kept; count only failures in a row
+            retries.reset(); // progress was kept; count only failures in a row
         }
         if matches!(e, Error::Cancelled) {
             break Err(e);
         }
         match classify(&e) {
             ErrorClass::Retry => {
-                attempt += 1;
-                if attempt >= backoff.max_attempts {
+                let Some((attempt, delay)) = retries.next(backoff, &e) else {
                     break Err(e);
-                }
-                let delay = backoff.delay(attempt, e.retry_after());
+                };
                 env.emit(Event::Retrying {
                     attempt,
                     delay,

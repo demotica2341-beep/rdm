@@ -19,6 +19,8 @@ pub fn cfg() -> Config {
             cap: Duration::from_millis(200),
             max_attempts: 8,
             max_retry_after: Duration::from_secs(2),
+            network_retry_for: Duration::from_secs(3),
+            network_cap: Duration::from_millis(200),
         },
         progress_interval: Duration::from_millis(50),
         adaptive: false,

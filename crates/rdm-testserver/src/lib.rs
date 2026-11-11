@@ -72,6 +72,9 @@ pub struct Behavior {
     pub token: Option<String>,
     /// If set, the `Cookie` header must equal this, else 403.
     pub require_cookie: Option<String>,
+    /// A network outage: every body in progress and every new one is cut
+    /// off at once, for as long as this is set.
+    pub offline: bool,
 }
 
 impl Default for Behavior {
@@ -97,6 +100,7 @@ impl Default for Behavior {
             content_disposition: None,
             token: None,
             require_cookie: None,
+            offline: false,
         }
     }
 }
@@ -452,6 +456,10 @@ async fn file(
             async move {
                 if sent >= len {
                     return None;
+                }
+                if link.behavior.lock().unwrap().offline {
+                    let e: Result<Bytes, std::io::Error> = Err(std::io::Error::other("offline"));
+                    return Some((e, (pos, len, t0, guard)));
                 }
                 if let Some(at) = stall_at
                     && sent >= at

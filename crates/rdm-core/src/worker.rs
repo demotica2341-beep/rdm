@@ -23,7 +23,7 @@ use crate::event::Event;
 use crate::net::{HttpClient, check_url, status_error};
 use crate::plan::{ByteRange, split};
 use crate::probe::parse_content_range;
-use crate::retry::{Backoff, ErrorClass, classify};
+use crate::retry::{Backoff, ErrorClass, Retries, classify};
 use crate::sink::Sink;
 use crate::{EventSender, RefreshHook};
 
@@ -40,8 +40,8 @@ pub(crate) struct Seg {
     pub assigned: bool,
     /// Set by the slow-connection monitor: reconnect this segment.
     pub restart: bool,
-    /// Consecutive failures without progress.
-    pub attempts: u32,
+    /// Failures in a row without progress.
+    pub retries: Retries,
     pub not_before: Option<Instant>,
     pub done_reported: bool,
     /// For the slow-connection monitor.
@@ -58,7 +58,7 @@ impl Seg {
             claimed: written,
             assigned: false,
             restart: false,
-            attempts: 0,
+            retries: Retries::default(),
             not_before: None,
             done_reported: written >= end,
             sample_pos: written,
@@ -303,7 +303,7 @@ pub(crate) async fn run(ctx: Arc<Ctx>) {
             let s = &mut t.segs[i];
             let p = s.written > before;
             if p {
-                s.attempts = 0;
+                s.retries.reset();
             }
             p
         };
@@ -317,18 +317,21 @@ pub(crate) async fn run(ctx: Arc<Ctx>) {
                     if e.is_too_many_requests() {
                         ctx.saw_429.store(true, Ordering::Relaxed);
                     }
-                    let attempt = {
+                    // Network failures are retried for a set time, server
+                    // errors a set number of times (see `Retries`).
+                    let next = {
                         let mut t = ctx.table.lock().expect("table lock");
                         let s = &mut t.segs[i];
-                        s.attempts += 1;
-                        s.attempts
+                        let next = s.retries.next(&ctx.opts.backoff, &e);
+                        if let Some((_, delay)) = next {
+                            s.not_before = Some(Instant::now() + delay);
+                        }
+                        next
                     };
-                    if attempt >= ctx.opts.backoff.max_attempts {
+                    let Some((attempt, delay)) = next else {
                         ctx.fail(e);
                         break;
-                    }
-                    let delay = ctx.opts.backoff.delay(attempt, e.retry_after());
-                    ctx.table.lock().expect("table lock").segs[i].not_before = Some(Instant::now() + delay);
+                    };
                     tracing::debug!(segment = i, attempt, ?delay, error = %e, progressed, "retrying segment");
                     ctx.emit(Event::Retrying {
                         attempt,
@@ -472,14 +475,24 @@ async fn stream_segment(ctx: &Ctx, i: usize, resp: reqwest::Response, from: u64)
             }
             Ok(Some(Ok(c))) => c,
         };
+        // Wait for the speed limit before counting the bytes, so progress
+        // and speed show what the limit lets through. Counting first made a
+        // limited download look faster than its limit while chunks queued.
+        let want = {
+            let t = ctx.table.lock().expect("table lock");
+            let s = &t.segs[i];
+            (chunk.len() as u64).min(s.end - s.claimed) as usize
+        };
+        throttle(&ctx.limiters, want).await;
+        // Another worker may have taken over the tail of this segment while
+        // we waited, so check the end again before claiming.
         let (take, reached_end, restart) = {
             let mut t = ctx.table.lock().expect("table lock");
             let s = &mut t.segs[i];
-            let take = (chunk.len() as u64).min(s.end - s.claimed) as usize;
+            let take = (want as u64).min(s.end.saturating_sub(s.claimed)) as usize;
             s.claimed += take as u64;
             (take, s.claimed >= s.end, s.restart)
         };
-        throttle(&ctx.limiters, take).await;
         ctx.received.fetch_add(take as u64, Ordering::Relaxed);
         buf.extend_from_slice(&chunk[..take]);
         // Flush on size, and on time so a slow connection's bytes still
@@ -545,11 +558,19 @@ pub(crate) async fn throttle(limiters: &[Arc<DefaultDirectRateLimiter>], n: usiz
     }
 }
 
-/// A token bucket in bytes per second, with a burst of one second of tokens.
+/// A token bucket in bytes per second.
+///
+/// The bucket holds half a second of tokens (at least one [`LIMIT_STEP`]) and
+/// starts empty. A full bucket at the start would let every download, and
+/// every resume after a speed change, begin with a burst well above the
+/// limit, which makes a just-set limit look ignored. A much smaller bucket
+/// loses capacity at low limits: tokens that arrive while all connections
+/// are waiting would be dropped instead of saved.
 pub fn make_limiter(bytes_per_sec: NonZeroU32) -> Arc<DefaultDirectRateLimiter> {
     use governor::Quota;
-    let burst = NonZeroU32::new(bytes_per_sec.get().max(LIMIT_STEP)).expect("nonzero");
-    Arc::new(governor::RateLimiter::direct(
-        Quota::per_second(bytes_per_sec).allow_burst(burst),
-    ))
+    let burst = NonZeroU32::new((bytes_per_sec.get() / 2).max(LIMIT_STEP)).expect("nonzero");
+    let lim = governor::RateLimiter::direct(Quota::per_second(bytes_per_sec).allow_burst(burst));
+    // Drain it: tokens then arrive at the set rate from the first byte.
+    let _ = lim.check_n(burst);
+    Arc::new(lim)
 }

@@ -288,6 +288,103 @@ async fn retries_give_up_eventually() {
     assert_eq!(srv.stats().requests.load(Ordering::SeqCst), 8);
 }
 
+#[tokio::test]
+async fn a_network_outage_is_ridden_out() {
+    let srv = Arc::new(
+        TestServer::start(Behavior {
+            throttle: Some(2 << 20),
+            ..Behavior::sized(8 << 20)
+        })
+        .await,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let s2 = srv.clone();
+    let mut cut = false;
+    let out = run_with(
+        &dl(cfg()),
+        Request::new(srv.file_url(), dir.path()).connections(4),
+        move |ev, _| {
+            if let Event::Progress(p) = ev
+                && !cut
+                && p.downloaded > (1 << 20)
+            {
+                cut = true;
+                // The network goes away for 2 s: far more failed attempts
+                // than the 8 that used to end a download.
+                s2.update(|b| b.offline = true);
+                let s3 = s2.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    s3.update(|b| {
+                        b.offline = false;
+                        b.throttle = None;
+                    });
+                });
+            }
+        },
+    )
+    .await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    let retries = out.count(|e| matches!(e, Event::Retrying { .. }));
+    assert!(
+        retries > 8,
+        "only {retries} retries: the outage was too short to prove anything"
+    );
+    // Progress made before the outage was kept, not downloaded again.
+    assert_eq!(out.count(|e| matches!(e, Event::Restarted { .. })), 0);
+}
+
+#[tokio::test]
+async fn an_outage_that_never_ends_fails_after_the_allowed_time() {
+    let srv = Arc::new(
+        TestServer::start(Behavior {
+            throttle: Some(2 << 20),
+            ..Behavior::sized(8 << 20)
+        })
+        .await,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let c = Config {
+        backoff: rdm_core::Backoff {
+            network_retry_for: Duration::from_millis(1200),
+            ..cfg().backoff
+        },
+        ..cfg()
+    };
+    let s2 = srv.clone();
+    let mut cut_at = None;
+    let out = run_with(
+        &dl(c),
+        Request::new(srv.file_url(), dir.path()).connections(4),
+        |ev, _| {
+            if let Event::Progress(p) = ev
+                && cut_at.is_none()
+                && p.downloaded > (1 << 20)
+            {
+                cut_at = Some(Instant::now());
+                s2.update(|b| b.offline = true);
+            }
+        },
+    )
+    .await;
+    assert!(
+        matches!(
+            out.result,
+            Err(Error::Network(_) | Error::BodyEndedEarly { .. } | Error::Stalled(_))
+        ),
+        "{:?}",
+        out.result
+    );
+    let waited = cut_at.unwrap().elapsed();
+    assert!(
+        waited >= Duration::from_millis(1200),
+        "gave up after only {waited:?}"
+    );
+    assert!(waited < Duration::from_secs(10), "kept trying for {waited:?}");
+    // The partial file is kept for a later resume.
+    assert_eq!(list(dir.path()), vec!["file.part", "file.part.rdm"]);
+}
+
 async fn pause_midway(dl: &Downloader, srv: &TestServer, dir: &std::path::Path, at: u64) -> u64 {
     let out = run_with(dl, Request::new(srv.file_url(), dir).connections(4), |ev, c| {
         if let Event::Progress(p) = ev
@@ -732,9 +829,39 @@ async fn rate_limit_is_respected() {
     )
     .await;
     assert_eq!(sha_file(out.path()), srv.sha256());
-    // 2 MiB at 1 MiB/s with a one-second burst: at least ~1 s.
+    // 2 MiB at 1 MiB/s, with no burst at the start: about 2 s.
     let t = start.elapsed();
-    assert!(t >= Duration::from_millis(900), "{t:?}");
+    assert!(t >= Duration::from_millis(1800), "{t:?}");
+}
+
+#[tokio::test]
+async fn rate_limit_holds_from_the_first_second() {
+    let srv = TestServer::start(Behavior::sized(8 << 20)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let rate = NonZeroU32::new(1 << 20).unwrap();
+    let start = Instant::now();
+    let mut at_1s = None;
+    let out = run_with(
+        &dl(cfg()),
+        Request::new(srv.file_url(), dir.path()).rate_limit(rate),
+        |ev, c| {
+            if let Event::Progress(p) = ev
+                && start.elapsed() >= Duration::from_secs(1)
+                && at_1s.is_none()
+            {
+                at_1s = Some(p.downloaded);
+                c.pause();
+            }
+        },
+    )
+    .await;
+    assert!(matches!(out.result, Err(Error::Paused)), "{:?}", out.result);
+    // One second at 1 MiB/s, plus a little for the tick that saw it.
+    let got = at_1s.unwrap();
+    assert!(
+        got <= (1 << 20) + (1 << 20) / 2,
+        "{got} bytes in the first second"
+    );
 }
 
 #[tokio::test]
