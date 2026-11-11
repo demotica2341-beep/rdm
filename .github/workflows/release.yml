@@ -61,6 +61,9 @@ jobs:
           Copy-Item extension $dir -Recurse
           Copy-Item docs/rdm-user-guide.pdf, docs/getting-started.md, docs/commands.md, docs/examples.md "$dir/docs"
           Compress-Archive $dir "$dir.zip"
+          # The programs on their own, under fixed names, for `rdm update`.
+          Copy-Item target/release/rdm.exe rdm-windows-x64.exe
+          Copy-Item target/release/rdm-host.exe rdm-host-windows-x64.exe
 
       - name: Package (Linux)
         if: runner.os == 'Linux'
@@ -71,6 +74,9 @@ jobs:
           cp -r extension "$dir"
           cp docs/rdm-user-guide.pdf docs/getting-started.md docs/commands.md docs/examples.md "$dir/docs"
           tar czf "$dir.tar.gz" "$dir"
+          # The programs on their own, under fixed names, for `rdm update`.
+          cp target/release/rdm rdm-linux-x64
+          cp target/release/rdm-host rdm-host-linux-x64
 
       - uses: actions/upload-artifact@v4
         with:
@@ -78,6 +84,10 @@ jobs:
           path: |
             rdm-*.zip
             rdm-*.tar.gz
+            rdm-windows-x64.exe
+            rdm-host-windows-x64.exe
+            rdm-linux-x64
+            rdm-host-linux-x64
           if-no-files-found: error
 
   release:
@@ -89,8 +99,14 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Checksums
-        run: cd dist && sha256sum rdm-* > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Checksums and version
+        # `rdm update` reads version.txt to see whether it is behind, and
+        # SHA256SUMS.txt to check what it downloads.
+        run: |
+          cd dist
+          sha256sum rdm-* > SHA256SUMS.txt
+          echo "${GITHUB_REF_NAME#v}" > version.txt
+          cat SHA256SUMS.txt version.txt
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}

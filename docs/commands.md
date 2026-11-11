@@ -5,6 +5,7 @@
 ```text
 rdm [OPTIONS] <URL>     download a link
 rdm [OPTIONS]           open the download manager
+rdm update [--check]    update rdm to the latest release
 ```
 
 `<URL>` is the http or https address to download. Put it in quotes if it
@@ -90,7 +91,11 @@ download it (optionally followed by a folder), or type a command:
 | `/prune` | | Remove finished downloads from the list |
 | `/open [#]` | | Open the folder of a download |
 | `/dir [folder]` | `/cd`, `/folder` | Show or set the folder for new downloads |
-| `/limit [rate\|off]` | | Show or set the speed limit for new downloads |
+| `/limit [rate\|off]` | `/speed` | Show or set the speed limit for new downloads |
+| `/limit <#> <rate\|off>` | `/speed` | Change the speed of one download now, even while it runs |
+| `/max [n\|off]` | | Show or set how many downloads run at once (default 3). The rest wait in a queue |
+| `/clipboard [on\|off]` | | Offer download links you copy (on by default). `off` stops rdm reading the clipboard |
+| `/update` | | Check for a newer version of rdm |
 | `/connections [n]` | `/conn` | Show or set connections for new downloads (1 to 64) |
 | `/clear` | `/cls` | Clear the screen |
 | `/help` | `/h`, `/?` | Show commands and keys |
@@ -103,7 +108,7 @@ lists the candidates. A unique prefix of a command works (`/pa` = `/pause`).
 | Key | Does |
 | --- | --- |
 | `Enter` | Run the line; on the command menu, pick the highlighted command |
-| `Tab` | Complete the highlighted command |
+| `Tab` | Complete the highlighted command. On an empty line, take the copied link offered in the prompt |
 | `↑` `↓` | Move in the command menu, or through earlier lines |
 | `PgUp` `PgDn`, `Ctrl-Home` `Ctrl-End` | Scroll the log |
 | `Esc` | Close the menu or clear the line |
@@ -116,8 +121,29 @@ Panel markers: spinner = downloading, `‖` paused, `!` link expired, `✗`
 failed, `◆` running in another `rdm` window.
 
 The folder, limit and connection count set with `/dir`, `/limit` and
-`/connections` are saved in `%APPDATA%\rdm\prefs.json`. `-o`, `--limit` and
+`/connections`, plus `/max` and `/clipboard`, are saved in `%APPDATA%\rdm\prefs.json`. `-o`, `--limit` and
 `-c` on the command line override them for that session.
+
+### Downloads from the browser
+
+Downloads sent from the browser extension appear in the manager as *in
+browser*. `/pause`, `/resume`, `/limit <#> <rate>` and `/delete` work on them
+too: the manager passes the request to the browser's `rdm-host`, and the
+extension popup follows along. A paused browser download is resumed by the
+browser when it is open, because only the browser has the login cookies
+(they are never saved); otherwise it resumes in the manager.
+
+### Updating
+
+| Command | Does |
+| --- | --- |
+| `rdm update` | Download the latest release, check it against the release's SHA-256 sums, and replace `rdm` and `rdm-host` where they are installed. |
+| `rdm update --check` | Only say whether a newer version exists. |
+
+The manager looks for a newer version once a day and says so in the log; set
+`"updates": false` in `prefs.json` to turn that off. An rdm built from source
+(`target\release`) isn't replaced: update the source and run `install.cmd`.
+The browser extension updates separately.
 
 ### Download list
 

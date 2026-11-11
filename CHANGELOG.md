@@ -21,6 +21,15 @@ Notable changes to rdm. Versions follow [semantic versioning](https://semver.org
   right-click, a default speed, changing the speed of a running download,
   choosing the download folder in a system folder window, a folder per
   download, and **Open rdm** to see downloads in the manager.
+- **In the manager:** `/limit <#> <rate>` changes one download's speed
+  while it runs; `/max` sets how many run at once, with a queue for the
+  rest (3 by default); a link you copy is offered in the prompt and Tab
+  takes it (`/clipboard off` stops rdm reading the clipboard).
+- **Browser downloads in the manager** can be paused, resumed, slowed and
+  deleted from there. Resuming goes to the browser first, which has the
+  login cookies.
+- **`rdm update`** installs the latest release after checking its SHA-256
+  sums, and the manager says when a newer version exists.
 - **One-step install.** `install.cmd` builds rdm, installs it to
   `%LOCALAPPDATA%\rdm\bin`, adds it to PATH and connects the browser. A
   setup page in the extension shows whether the engine answers.

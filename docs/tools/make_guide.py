@@ -425,6 +425,10 @@ table(["Command", "What it does"], [
     [c("/open [#]"), "Open the download's folder in Explorer"],
     [c("/dir [folder]"), "Show or set the folder for new downloads"],
     [c("/limit [rate|off]"), f"Show or set the speed limit for new downloads, e.g. {c('2M')}"],
+    [c("/limit <#> <rate|off>"), f"Change the speed of one download right now, e.g. {c('/limit 3 2M')}"],
+    [c("/max [n|off]"), "How many downloads run at once (3 unless you change it). The rest wait their turn"],
+    [c("/clipboard [on|off]"), f"Offer links you copy. {c('off')} stops rdm looking at the clipboard"],
+    [c("/update"), "Check for a newer rdm"],
     [c("/connections [n]"), "Show or set connections for new downloads"],
     [c("/clear"), "Clear the screen"],
     [c("/help"), "Show the commands and keys"],
@@ -435,7 +439,7 @@ p(f"Short forms work too: {c('/pa 1')} is {c('/pause 1')}, and {c('/rm')}, {c('/
 H2("Keys")
 table(["Key", "What it does"], [
     ["Enter", "Run the line"],
-    ["Tab", "Complete a command from the menu"],
+    ["Tab", "Complete a command from the menu, or take the copied link offered in the prompt"],
     ["Up / Down", "Choose from the menu, or go back through earlier lines"],
     ["PgUp / PgDn", "Scroll the log. Ctrl-End jumps back to the bottom"],
     ["Esc", "Close the menu, or clear the line"],
@@ -465,6 +469,10 @@ bullets([
     f"announced in the log (<i>From the browser: …</i>). Pause them from the browser popup; once paused, "
     f"{c('/resume')} can continue them here.",
     "To paste, right-click or press Ctrl-V (Ctrl-Shift-V in some terminals).",
+    "When you copy a download link, the prompt offers it: press Tab to put it on the line, then Enter. If "
+    "one download is waiting for a new link, Tab fills in the command to continue it.",
+    "Downloads from the browser can be paused, resumed, slowed and deleted here too. Resuming goes to the "
+    "browser first when it is open, because only the browser has your login for the site.",
     f"The folder, speed limit and connection count you set are remembered. Command-line options win for that "
     f"session: {c(r'rdm -o D:\Games --limit 2M')}.",
 ])
@@ -632,6 +640,14 @@ table(["Problem", "Fix"], [
 
 # ---------------------------------------------------------------- 10
 H1("11. Other commands")
+H2("rdm update")
+table(["Command", "What it does"], [
+    [c("rdm update"), "Downloads the latest release, checks it against the release's SHA-256 sums, and replaces "
+                      "rdm and rdm-host where they are installed"],
+    [c("rdm update --check"), "Only says whether a newer version exists"],
+], [75, 95])
+p("The download manager also looks for a newer version once a day and says so. The browser extension "
+  "updates separately. An rdm built from source is not replaced; update the source and run install.cmd.")
 H2("rdm-host.exe")
 table(["Command", "What it does"], [
     [c("rdm-host.exe install"), "Registers the connector for Chrome, Edge, Brave and Chromium"],

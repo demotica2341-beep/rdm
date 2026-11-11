@@ -38,6 +38,7 @@ More checks, for when you touch the matching part:
 | Speed, connections, limits | `cargo test --release -p rdm-core --test perf -- --ignored --nocapture --test-threads=1` |
 | The extension popup | `cd tests/extension && npm install && npm test` (Node 20+) |
 | `rdm-host` | `python scripts/host_check.py` after `cargo build --release`. It drives the real program the way a browser does. It opens an rdm window for a moment. |
+| `rdm update` | `python scripts/update_check.py` (Windows) serves a stand-in release from this machine and checks the swap |
 | The speed limiter | `python scripts/host_speed.py` prints measured speeds at several limits |
 | The user guide | `pip install reportlab && python docs/tools/make_guide.py` (Windows) |
 

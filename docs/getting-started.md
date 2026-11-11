@@ -140,6 +140,10 @@ running pauses that one.
 | `/open [#]` | Open the download's folder in Explorer |
 | `/dir [folder]` | Show or set the folder for new downloads |
 | `/limit [rate\|off]` | Show or set the speed limit for new downloads, e.g. `2M` |
+| `/limit <#> <rate\|off>` | Change the speed of one download right now, e.g. `/limit 3 2M` |
+| `/max [n\|off]` | How many downloads run at once (3 unless you change it). The rest wait their turn |
+| `/clipboard [on\|off]` | Offer links you copy. `off` stops rdm looking at the clipboard |
+| `/update` | Check for a newer rdm |
 | `/connections [n]` | Show or set connections for new downloads |
 | `/clear` | Clear the screen |
 | `/help` | Show the commands and keys |
@@ -151,7 +155,7 @@ Short forms work too: `/pa 1` is `/pause 1`, and `/rm`, `/ls`, `/retry`,
 | Key | Does |
 | --- | --- |
 | `Enter` | Run the line |
-| `Tab` | Complete a command from the menu |
+| `Tab` | Complete a command from the menu, or take the copied link offered in the prompt |
 | `↑` `↓` | Choose from the menu, or go back through earlier lines |
 | `PgUp` `PgDn` | Scroll the log. `Ctrl-End` jumps back to the bottom |
 | `Esc` | Close the menu, or clear the line |

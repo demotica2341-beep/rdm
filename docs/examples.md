@@ -73,6 +73,10 @@ https://example.com/big.iso D:\Games        download into D:\Games
 /delete 3                                   delete #3 and its partial file
 /dir D:\Games                               save new downloads there from now on
 /limit 2M                                   limit new downloads to 2 MiB/s
+/limit 3 500K                               slow download #3 down now, while it runs
+/limit 3 off                                and back to full speed
+/max 2                                      run two at a time; the rest wait
+/clipboard off                              don't offer links I copy
 /list                                       show every download
 ```
 

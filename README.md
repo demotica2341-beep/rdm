@@ -55,7 +55,11 @@ scrolling activity log, a live panel of downloads, and a prompt. Paste a link
 and press Enter to download it, or type `/` for commands (`/pause`,
 `/resume`, `/link 3 <new link>` for an expired link, `/delete`, `/list`,
 `/dir`, `/limit`, `/help`, ...). It lists every download, including ones
-started from the command line and ones cut off by a shutdown.
+started from the command line, ones sent from the browser, and ones cut off
+by a shutdown. Up to three run at once and the rest queue (`/max`); a link
+you copy is offered in the prompt.
+
+`rdm update` installs the latest release, checked against its SHA-256 sums.
 
 Downloads are recorded in `%APPDATA%\rdm\downloads.json`. Each running
 download holds a lock file, which the OS releases when the process ends, so a
