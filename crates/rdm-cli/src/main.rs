@@ -604,8 +604,8 @@ mod tests {
             os(&["rdm", url, "--output=E:\\New folder"])
         );
         assert_eq!(
-            join_spaced_values(os(&["rdm", url, "-n", "Resident", "Evil", "2.rar", "-q"])),
-            os(&["rdm", url, "-n", "Resident Evil 2.rar", "-q"])
+            join_spaced_values(os(&["rdm", url, "-n", "Holiday", "Photos", "2026.zip", "-q"])),
+            os(&["rdm", url, "-n", "Holiday Photos 2026.zip", "-q"])
         );
         // Already quoted, or no spaces: unchanged.
         let ok = os(&["rdm", url, "-o", "E:\\New folder", "-c", "4"]);

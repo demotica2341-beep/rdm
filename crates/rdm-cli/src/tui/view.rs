@@ -404,8 +404,8 @@ mod tests {
     #[test]
     fn long_names_keep_start_and_extension() {
         assert_eq!(fit("short.rar", 20), "short.rar");
-        let f = fit("Resident.Evil.2-SteamRIP.com.rar", 16);
+        let f = fit("debian-13.1.0-amd64-DVD-1.iso", 16);
         assert_eq!(f.chars().count(), 16);
-        assert!(f.starts_with("Resident") && f.ends_with(".rar"), "{f}");
+        assert!(f.starts_with("debian-13") && f.ends_with(".iso"), "{f}");
     }
 }

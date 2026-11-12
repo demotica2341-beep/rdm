@@ -61,7 +61,7 @@ fn with_samples(s: &mut Setup) {
         .lib
         .update(|l| {
             for (name, status, total) in [
-                ("Resident.Evil.2-SteamRIP.com.rar", Status::Paused, 25_346_328_122),
+                ("debian-13.1.0-amd64-DVD-1.iso", Status::Paused, 25_346_328_122),
                 ("big.iso", Status::LinkExpired, 4 << 30),
                 ("notes.pdf", Status::Done, 1 << 20),
             ] {
@@ -134,7 +134,7 @@ async fn panel_lists_unfinished_downloads_without_tokens() {
     with_samples(&mut s);
     let out = screen(&mut s.app, 120, 24);
     println!("{out}");
-    for want in ["Downloads", "#1", "Resident.Evil", "paused", "#2", "link expired"] {
+    for want in ["Downloads", "#1", "debian-13", "paused", "#2", "link expired"] {
         assert!(out.contains(want), "missing {want:?}:\n{out}");
     }
     // Finished downloads leave the panel; /list still has them.

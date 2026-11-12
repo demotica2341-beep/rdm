@@ -394,12 +394,12 @@ code(r"""
   `- into E:\New folder
 
 > /resume 1
-x #1 Resident.Evil.2.rar: the link has expired or access was denied (HTTP 403)
+x #1 debian-13-dvd-1.iso: the link has expired or access was denied (HTTP 403)
   `- The link has probably expired. Your progress is kept.
      Get a new link from the website, then: /link 1 <new link>
 
  Downloads | 1 active | 6.1 MiB/s ------------------------------------------------------
-= #1   Resident.Evil.2.rar  #########...  78.4%  19.9 / 23.6 GiB              link expired
+= #1   debian-13-dvd-1.iso  #########...  78.4%  19.9 / 23.6 GiB              link expired
 * #2   big.iso              ###.........  21.0%  860 MiB / 4.0 GiB  6.1 MiB/s  downloading
 +--------------------------------------------------------------------------------------+
 |> Paste a link to download, or type / for commands                                    |
