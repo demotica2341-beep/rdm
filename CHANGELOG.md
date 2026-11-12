@@ -4,6 +4,10 @@ Notable changes to rdm. Versions follow [semantic versioning](https://semver.org
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.2.0 - 2026-11-12
+
 ### Added
 
 - **Download manager.** `rdm` with no link opens a terminal UI: an activity

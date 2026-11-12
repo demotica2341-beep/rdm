@@ -164,7 +164,7 @@ p("User Guide", ParagraphStyle("t2", fontName="UI-B", fontSize=24, leading=30, t
 p("Fast, resumable, segmented downloads from the command line and the browser",
   ParagraphStyle("t3", fontName="UI", fontSize=13, leading=18, textColor=MUTED, spaceAfter=30))
 cover_rows = [
-    ["Version", "0.1.0"],
+    ["Version", "0.2.0"],
     ["Platform", "Windows 10/11 (Linux also supported)"],
     ["Programs", f"{c('rdm.exe')}, {c('rdm-host.exe')}, {c('rdm-testserver.exe')}, browser extension"],
     ["Browsers", "Chrome, Edge, Brave, Chromium, Firefox"],
@@ -379,7 +379,7 @@ p(f"Run {c('rdm')} on its own, without a link, to open the download manager. It 
   "a live panel just above the prompt.")
 code(r"""
 +------------------------------------------------+
-| * Welcome to rdm  v0.1.0                       |
+| * Welcome to rdm  v0.2.0                       |
 |                                                |
 | Paste a link and press Enter to download it.   |
 | Type / for commands, /help for keys.           |
@@ -512,7 +512,7 @@ bullets([
     f"Add-on</b>, and choose {c('manifest.json')} in the {c('extension-firefox')} folder the installer names. "
     "Firefox keeps an unsigned add-on only until it closes, so load it again next time.",
 ])
-p(f"The toolbar popup then shows something like {c(r'engine 0.1.0 · saving to C:\Users\you\Downloads')}. "
+p(f"The toolbar popup then shows something like {c(r'engine 0.2.0 · saving to C:\Users\you\Downloads')}. "
   "If it says <b>engine not connected</b>, click <b>Open setup</b> in the popup, or see section 10.")
 
 # ---------------------------------------------------------------- 7
