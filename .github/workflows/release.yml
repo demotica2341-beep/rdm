@@ -51,6 +51,11 @@ jobs:
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked -p rdm-cli -p rdm-host
 
+      - name: Check the programs run on a fresh Windows
+        if: runner.os == 'Windows'
+        # A fresh Windows has no Visual C++ runtime. See .cargo/config.toml.
+        run: python scripts/check_imports.py target/release/rdm.exe target/release/rdm-host.exe
+
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

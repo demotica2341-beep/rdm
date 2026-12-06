@@ -6,6 +6,21 @@ Notable changes to rdm. Versions follow [semantic versioning](https://semver.org
 
 Nothing yet.
 
+## 0.2.1 - 2026-12-07
+
+### Fixed
+
+- **rdm now starts on a fresh Windows install.** The programs needed the
+  Visual C++ runtime (`vcruntime140.dll`), which only PCs where another
+  program installed it have; elsewhere they failed with "VCRUNTIME140.dll
+  was not found". The runtime is now built in, and the release workflow
+  checks that it stays that way.
+
+### Changed
+
+- The examples in the docs, the user guide and the tests use neutral file
+  names.
+
 ## 0.2.0 - 2026-11-12
 
 ### Added

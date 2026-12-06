@@ -23,6 +23,11 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - name: Check the programs run on a fresh Windows
+        if: runner.os == 'Windows'
+        run: |
+          cargo build --release -p rdm-cli -p rdm-host
+          python scripts/check_imports.py target/release/rdm.exe target/release/rdm-host.exe
 
   extension:
     runs-on: ubuntu-latest
