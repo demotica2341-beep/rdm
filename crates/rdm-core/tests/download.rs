@@ -893,16 +893,24 @@ async fn the_speed_limit_can_be_changed_while_downloading() {
     // Imposing a limit on an unlimited download.
     let srv = TestServer::start(Behavior::sized(64 << 20)).await;
     let dir = tempfile::tempdir().unwrap();
-    let mut set_at: Option<(Instant, u64)> = None;
+    // The limit is set on the first progress report. The download keeps
+    // going at full speed while that report waits to be read, so the
+    // measurement starts from a report made after the limit took hold, not
+    // from the byte count in the report that triggered it.
+    let mut set: Option<Instant> = None;
+    let mut base: Option<(Instant, u64)> = None;
     let mut after = None;
     let out = run_with(&dl(cfg()), Request::new(srv.file_url(), dir.path()), |ev, c| {
         let Event::Progress(p) = ev else { return };
-        match set_at {
-            None if p.downloaded > 0 => {
+        match (set, base) {
+            (None, _) if p.downloaded > 0 => {
                 c.set_rate_limit(NonZeroU32::new(1 << 20));
-                set_at = Some((Instant::now(), p.downloaded));
+                set = Some(Instant::now());
             }
-            Some((t, at)) if t.elapsed() >= Duration::from_secs(2) && after.is_none() => {
+            (Some(t), None) if t.elapsed() >= Duration::from_millis(300) => {
+                base = Some((Instant::now(), p.downloaded));
+            }
+            (_, Some((t, at))) if t.elapsed() >= Duration::from_secs(2) && after.is_none() => {
                 after = Some(p.downloaded - at);
                 c.pause();
             }
@@ -911,9 +919,9 @@ async fn the_speed_limit_can_be_changed_while_downloading() {
     })
     .await;
     assert!(matches!(out.result, Err(Error::Paused)), "{:?}", out.result);
-    // Two seconds at 1 MiB/s, plus what was already in flight when it was set.
-    let got = after.unwrap();
-    assert!(got < 6 << 20, "{got} bytes in 2 s after limiting to 1 MiB/s");
+    // Two seconds at 1 MiB/s, plus at most the limiter's half-second burst.
+    let got = after.expect("the 64 MiB download finished despite the limit");
+    assert!(got < 4 << 20, "{got} bytes in 2 s after limiting to 1 MiB/s");
 }
 
 #[tokio::test]
