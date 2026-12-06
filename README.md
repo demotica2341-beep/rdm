@@ -2,6 +2,11 @@
 
 A segmented, resumable HTTP(S) download engine in Rust.
 
+**Download:** the latest release is at
+<https://github.com/demotica2341-beep/rdm/releases/latest>. On Windows,
+unzip it and double-click `install.cmd`; no Rust needed. Updates install with
+`rdm update`.
+
 | Crate | What it is |
 | --- | --- |
 | `crates/rdm-core` | The engine. A library with no UI. It takes a `Request` and reports through `Event`s. |

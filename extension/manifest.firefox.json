@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "rdm",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Hands browser downloads to the rdm download engine for fast, resumable, segmented transfers.",
   "browser_specific_settings": {
     "gecko": {

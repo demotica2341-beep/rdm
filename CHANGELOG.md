@@ -6,6 +6,19 @@ Notable changes to rdm. Versions follow [semantic versioning](https://semver.org
 
 Nothing yet.
 
+## 0.2.2 - 2026-12-07
+
+### Changed
+
+- rdm's home is now <https://github.com/demotica2341-beep/rdm>. `rdm update`
+  installs releases from there.
+
+### Fixed
+
+- A test of changing the speed limit while downloading measured from the
+  wrong moment and failed on fast machines, which stopped the 0.2.1 release
+  build.
+
 ## 0.2.1 - 2026-12-07
 
 ### Fixed

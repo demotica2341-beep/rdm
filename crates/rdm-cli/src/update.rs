@@ -14,7 +14,7 @@ use anyhow::{Context, Result, bail};
 use rdm_core::{Config, Downloader, NetConfig, NetworkPolicy, Request};
 
 /// The GitHub repository releases come from.
-const REPO: &str = "Frostykiller3m/rdm";
+const REPO: &str = "demotica2341-beep/rdm";
 
 /// Overrides where releases are fetched from (used by tests).
 const BASE_ENV: &str = "RDM_UPDATE_BASE";
