@@ -2356,7 +2356,7 @@ checksum = "20675572f6f24e9e76ef639bc5552774ed45f1c30e2951e1e99c59888861c539"
 
 [[package]]
 name = "rdm-cli"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anyhow",
  "arboard",
@@ -2378,7 +2378,7 @@ dependencies = [
 
 [[package]]
 name = "rdm-core"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "bytes",
  "fs4",
@@ -2405,7 +2405,7 @@ dependencies = [
 
 [[package]]
 name = "rdm-host"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anyhow",
  "dirs",
@@ -2428,7 +2428,7 @@ dependencies = [
 
 [[package]]
 name = "rdm-library"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anyhow",
  "dirs",
@@ -2440,7 +2440,7 @@ dependencies = [
 
 [[package]]
 name = "rdm-testserver"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "axum",
  "bytes",

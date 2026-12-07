@@ -4,5 +4,5 @@ members = ["crates/rdm-core", "crates/rdm-cli", "crates/rdm-host", "crates/rdm-l
 
 [workspace.package]
 edition = "2024"
-version = "0.2.2"
+version = "0.2.3"
 license = "MIT OR Apache-2.0"
