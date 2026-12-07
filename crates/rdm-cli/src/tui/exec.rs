@@ -90,8 +90,8 @@ impl App {
             }
             Command::Connections(n) => self.set_connections(n),
             Command::Clear => {
+                // The welcome box stays: it is the header, not log text.
                 self.log.clear();
-                self.show_welcome = false;
                 self.scroll = 0;
                 Ok(())
             }
@@ -163,6 +163,12 @@ impl App {
             ),
             ("↑ ↓", "pick from the command menu, or go through earlier lines"),
             ("PgUp PgDn", "scroll the log (Ctrl-End jumps to the bottom)"),
+            ("Ctrl-↑ Ctrl-↓", "scroll the downloads panel"),
+            (
+                "Mouse wheel",
+                "scroll the log, the downloads or the menu under the pointer",
+            ),
+            ("Shift-drag", "select text (the mouse is used for scrolling)"),
             ("Esc", "close the menu, or clear the line"),
             ("Ctrl-U Ctrl-W", "clear the line, delete a word"),
             ("Ctrl-L", "clear the screen"),

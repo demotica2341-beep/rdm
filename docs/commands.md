@@ -97,7 +97,7 @@ download it (optionally followed by a folder), or type a command:
 | `/clipboard [on\|off]` | | Offer download links you copy (on by default). `off` stops rdm reading the clipboard |
 | `/update` | | Check for a newer version of rdm |
 | `/connections [n]` | `/conn` | Show or set connections for new downloads (1 to 64) |
-| `/clear` | `/cls` | Clear the screen |
+| `/clear` | `/cls` | Clear the log (the rdm header stays) |
 | `/help` | `/h`, `/?` | Show commands and keys |
 | `/quit` | `/exit`, `/q` | Pause running downloads and exit |
 
@@ -111,9 +111,12 @@ lists the candidates. A unique prefix of a command works (`/pa` = `/pause`).
 | `Tab` | Complete the highlighted command. On an empty line, take the copied link offered in the prompt |
 | `↑` `↓` | Move in the command menu, or through earlier lines |
 | `PgUp` `PgDn`, `Ctrl-Home` `Ctrl-End` | Scroll the log |
+| `Ctrl-↑` `Ctrl-↓` | Scroll the downloads panel |
+| Mouse wheel | Scroll the log, the downloads panel or the command menu under the pointer |
+| `Shift`-drag | Select text (the mouse is used for scrolling) |
 | `Esc` | Close the menu or clear the line |
 | `Ctrl-U`, `Ctrl-W`, `Ctrl-A`, `Ctrl-E` | Clear the line, delete a word, go to start / end |
-| `Ctrl-L` | Clear the screen |
+| `Ctrl-L` | Clear the log (the rdm header stays) |
 | `Ctrl-C` | Clear the line; twice on an empty line quits (running downloads are paused and saved first; a third press quits at once) |
 | `?` | Help, on an empty line |
 

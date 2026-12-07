@@ -105,7 +105,7 @@ pub const COMMANDS: &[Spec] = &[
     Spec {
         name: "/clear",
         args: "",
-        about: "Clear the screen",
+        about: "Clear the log (the rdm header stays)",
         aliases: &["/cls"],
     },
     Spec {

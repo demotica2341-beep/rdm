@@ -87,9 +87,19 @@ pub async fn run(args: Args) -> Result<()> {
     clipboard::watch(app.tx.clone(), stop.clone(), app.clip_on.clone());
     app.check_for_update(false);
     let mut terminal = ratatui::init();
-    let _ = crossterm::execute!(std::io::stdout(), event::EnableBracketedPaste);
+    // Mouse reports give the wheel to the log, panel and menu. Text can
+    // still be selected with Shift held while dragging.
+    let _ = crossterm::execute!(
+        std::io::stdout(),
+        event::EnableBracketedPaste,
+        event::EnableMouseCapture
+    );
     let result = app.run(&mut terminal, &mut rx).await;
-    let _ = crossterm::execute!(std::io::stdout(), event::DisableBracketedPaste);
+    let _ = crossterm::execute!(
+        std::io::stdout(),
+        event::DisableMouseCapture,
+        event::DisableBracketedPaste
+    );
     ratatui::restore();
     stop.store(true, Ordering::Relaxed);
     let _ = input.join();
@@ -173,8 +183,20 @@ struct App {
     offered: std::collections::HashSet<String>,
     /// Whether the clipboard thread may read the clipboard (`/clipboard`).
     clip_on: Arc<AtomicBool>,
-    /// The welcome box heads the log until the screen is cleared.
+    /// The welcome box heads the log.
     show_welcome: bool,
+    /// The first download the panel shows, when there are more than fit.
+    panel_scroll: usize,
+    /// Where the log, panel and menu were last drawn, for the mouse wheel.
+    areas: Areas,
+}
+
+/// Screen areas from the last frame.
+#[derive(Debug, Default, Clone, Copy)]
+struct Areas {
+    log: ratatui::layout::Rect,
+    panel: ratatui::layout::Rect,
+    menu: Option<ratatui::layout::Rect>,
 }
 
 // Styles shared by the log and the view.
@@ -231,6 +253,8 @@ impl App {
             offered: Default::default(),
             clip_on: Arc::new(AtomicBool::new(true)),
             show_welcome: false,
+            panel_scroll: 0,
+            areas: Areas::default(),
         };
         app.clip_on
             .store(app.prefs.clipboard.unwrap_or(true), Ordering::Relaxed);

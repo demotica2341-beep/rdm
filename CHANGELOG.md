@@ -4,7 +4,19 @@ Notable changes to rdm. Versions follow [semantic versioning](https://semver.org
 
 ## Unreleased
 
-Nothing yet.
+### Added
+
+- Scrollbars in the download manager: on the log, on the downloads panel
+  (which now scrolls through every unfinished download instead of stopping
+  at "and N more"), and on the command menu (which shows "3/18").
+- The mouse wheel scrolls whatever is under the pointer; `Ctrl-↑`/`Ctrl-↓`
+  scroll the downloads panel. Hold Shift to select text with the mouse.
+- README: features, install, quick start, project layout and roadmap.
+
+### Fixed
+
+- `/clear` and `Ctrl-L` no longer remove the rdm welcome header; they clear
+  only the log.
 
 ## 0.2.2 - 2026-12-07
 

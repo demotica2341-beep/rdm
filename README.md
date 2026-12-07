@@ -1,164 +1,203 @@
+<div align="center">
+
 # rdm
 
-A segmented, resumable HTTP(S) download engine in Rust.
+**A fast, resumable download manager for the terminal and the browser, written in Rust.**
 
-**Download:** the latest release is at
-<https://github.com/demotica2341-beep/rdm/releases/latest>. On Windows,
-unzip it and double-click `install.cmd`; no Rust needed. Updates install with
-`rdm update`.
+[![CI](https://github.com/demotica2341-beep/rdm/actions/workflows/ci.yml/badge.svg)](https://github.com/demotica2341-beep/rdm/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/demotica2341-beep/rdm)](https://github.com/demotica2341-beep/rdm/releases/latest)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
+![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey)
+![Rust](https://img.shields.io/badge/rust-stable%20%C2%B7%20edition%202024-orange)
 
-| Crate | What it is |
-| --- | --- |
-| `crates/rdm-core` | The engine. A library with no UI. It takes a `Request` and reports through `Event`s. |
-| `crates/rdm-cli` | `rdm`, a command-line front end. |
-| `crates/rdm-host` | `rdm-host`, a browser Native Messaging host. |
-| `extension/` | A Chrome/Edge extension that hands browser downloads to `rdm-host`. |
-| `crates/rdm-library` | The saved download list shared by `rdm`, the TUI and `rdm-host`. |
-| `crates/rdm-testserver` | A scriptable mock server (library + binary) for tests and benchmarks. |
+[Download](https://github.com/demotica2341-beep/rdm/releases/latest) ·
+[Getting started](docs/getting-started.md) ·
+[Commands](docs/commands.md) ·
+[User guide (PDF)](docs/rdm-user-guide.pdf) ·
+[Roadmap](#roadmap) ·
+[Contributing](CONTRIBUTING.md)
 
-`rdm-server` and `rdm-proto` from the plan are not started yet.
+</div>
 
-## Documentation
-
-The [`docs`](docs) folder has the user documentation:
-
-- [Getting started](docs/getting-started.md): build, first download, pause
-  and resume, troubleshooting.
-- [Command reference](docs/commands.md): every option of `rdm`, `rdm-host`
-  and `rdm-testserver`, plus exit codes.
-- [Examples](docs/examples.md): ready-to-copy download commands.
-- [User guide (PDF)](docs/rdm-user-guide.pdf): all of the above as a
-  printable document.
-
-## Use the CLI
+rdm splits each file into parts and fetches them over several connections at
+once, so big downloads finish faster. If anything interrupts it (you pause, the
+Wi-Fi drops, the PC shuts down, the link expires), it continues from where it
+stopped instead of starting over. It comes with a command line, a full-screen
+terminal download manager, and a browser extension that hands your browser's
+downloads to it.
 
 ```text
-cargo build --release
-target/release/rdm https://example.com/big.iso -o downloads
-target/release/rdm https://example.com/big.iso -o "D:\My Games\big.iso"
-target/release/rdm URL --sha256 <hex> -c 8 --limit 5M
+╭────────────────────────────────────────────────────────╮
+│ ✻ Welcome to rdm  v0.2.2                               │
+│                                                        │
+│ Paste a link and press Enter to download it.           │
+│ Type / for commands, /help for keys.                   │
+│                                                        │
+│ saving to D:\Downloads                                 │
+╰────────────────────────────────────────────────────────╯
+
+> https://cdimage.debian.org/debian-cd/current/amd64/iso-dvd/debian-13.1.0-amd64-DVD-1.iso
+● #3 Downloading debian-13.1.0-amd64-DVD-1.iso (3.7 GiB)
+  ⎿  into D:\Downloads
+
+> /limit 1 2M
+✓ #1 ubuntu-24.04.3-desktop-amd64.iso: 2.0 MiB/s
+
+ Downloads · 2 active · ↓ 14.6 MiB/s ───────────────────────────────────────────────────────────
+⠹ #1    ubuntu-24.04.3-desktop-amd64.iso   ███████░░░░░  62.0%  3.7 / 5.9 GiB        2.0 MiB/s  18m   downloading
+⠹ #3    debian-13.1.0-amd64-DVD-1.iso      █░░░░░░░░░░░   8.0%  301 MiB / 3.7 GiB   12.6 MiB/s  4m35s downloading
+‖ #2    photos-2026.zip                    █████░░░░░░░  41.0%  820 MiB / 2.0 GiB                     paused
+╭──────────────────────────────────────────────────────────────────────────────────────────────╮
+│> Paste a link to download, or type / for commands                                            │
+╰──────────────────────────────────────────────────────────────────────────────────────────────╯
+ ? for shortcuts · / for commands                              D:\Downloads · 8 conn · no limit 
 ```
 
-`-o` (also `--output`, `--dir`, `--path`, `-d`) takes a folder, or a full file
-path. A path counts as a file when it already exists as a file, or when it
-doesn't exist yet and ends in an extension such as `.iso` or `.rar`. An
-existing file is never overwritten; rdm saves `name (1).ext` next to it.
-Folders are created as needed. To force a folder whose name contains a dot,
-end it with `\`.
+## Contents
 
-Press Ctrl-C to pause. Run the same command again to resume. If the link
-expired meanwhile, run the command with a fresh link: when it serves the same
-file (same name and size, matching `ETag` or `Last-Modified`), the download
-continues where it stopped. Loopback and private-network addresses are refused
-unless you pass `--allow-private`.
+- [Features](#features)
+- [Install](#install)
+- [Quick start](#quick-start)
+- [Documentation](#documentation)
+- [How it works](#how-it-works)
+- [Project layout](#project-layout)
+- [Roadmap](#roadmap)
+- [Known limitations](#known-limitations)
+- [Contributing](#contributing)
+- [Security](#security)
+- [License](#license)
+- [Acknowledgements](#acknowledgements)
+
+## Features
+
+**Fast**
+- Several connections per file (4 to start, up to 16), adjusted to what the
+  server and your line can take.
+- Idle connections take over part of the slowest connection's work, and a
+  connection far below the others' speed is replaced.
+
+**Never starts over**
+- Pause with Ctrl-C and resume later, even after a reboot.
+- Progress is saved safely every second, so a crash or power cut loses at
+  most a second of work.
+- Rides out network outages: it keeps retrying for 30 minutes while the
+  connection is down and carries on when it comes back.
+- When a link expires, a fresh link to the same file continues the download.
+- A file that changed on the server is never mixed with the old partial
+  download.
+
+**In control**
+- Speed limits per download or for everything, changeable while a download
+  runs.
+- A queue: up to three downloads run at once and the rest wait their turn.
+- SHA-256 checks, size limits, and front-to-back mode for watching a video
+  while it downloads.
+
+**A terminal download manager**
+- Run `rdm` with no link: an activity log, a live downloads panel and a
+  prompt, built with [ratatui](https://ratatui.rs).
+- Paste a link to download it; `/` opens a menu of commands (`/pause`,
+  `/resume`, `/limit`, `/link`, `/delete`, ...).
+- Copied download links are offered in the prompt; scrollbars and the mouse
+  wheel move through long lists.
+
+**Browser integration**
+- An extension for Chrome, Edge, Brave and Firefox sends downloads to rdm with
+  your login cookies, so files behind a login work too.
+- Pick a speed and folder per download, change speeds live, and see browser
+  downloads in the terminal manager.
+
+**Safe by default**
+- Local-network addresses are blocked unless you allow them, checked on the
+  address actually connected to.
+- Server-supplied file names can't escape the download folder, and a web page
+  can't choose where a file lands.
+- Cookies are sent only to the site they belong to and never written to disk.
+
+**Easy to keep up to date**
+- One-step install on Windows with no admin rights and no Rust needed.
+- `rdm update` installs the latest release after checking its SHA-256 sums.
+
+## Install
+
+### Windows (recommended)
+
+1. Download `rdm-<version>-windows-x64.zip` from the
+   [latest release](https://github.com/demotica2341-beep/rdm/releases/latest).
+2. Extract it and double-click **`install.cmd`**.
+
+   It copies rdm to `%LOCALAPPDATA%\rdm\bin`, adds that folder to your PATH and
+   connects your browsers. No admin rights, Rust or Visual C++ runtime needed.
+   The programs aren't code-signed yet, so Windows may ask you to confirm
+   (**More info → Run anyway**).
+3. Open a new terminal and run `rdm`.
+
+For the browser extension, see [Use it from the browser](#use-it-from-the-browser).
+To remove rdm later: `install.cmd -Uninstall` (downloads and settings are kept).
+
+### From source
+
+Needs the latest stable [Rust](https://rustup.rs).
+
+```powershell
+git clone https://github.com/demotica2341-beep/rdm.git
+cd rdm
+.\install.cmd            # Windows: builds, then installs as above
+```
+
+```bash
+cargo build --release    # any platform; programs land in target/release
+```
+
+### Linux
+
+Download `rdm-<version>-linux-x64.tar.gz` from the latest release, put `rdm`
+and `rdm-host` on your PATH, and run `rdm-host install` to connect Chrome,
+Chromium, Edge, Brave and Firefox.
+
+## Quick start
+
+### Command line
+
+```powershell
+rdm https://example.com/big.iso                    # into the current folder
+rdm https://example.com/big.iso -o D:\Downloads    # into a folder
+rdm https://example.com/big.iso --limit 2M -c 8    # 2 MiB/s, 8 connections
+```
+
+Press **Ctrl-C** to pause; run the same command again to resume. If the link
+has expired by then, run it with a fresh link from the website.
 
 ### Download manager
 
-Run `rdm` with no link to open the download manager, a terminal UI built with
-[ratatui](https://ratatui.rs) in the style of chat-based coding tools: a
-scrolling activity log, a live panel of downloads, and a prompt. Paste a link
-and press Enter to download it, or type `/` for commands (`/pause`,
-`/resume`, `/link 3 <new link>` for an expired link, `/delete`, `/list`,
-`/dir`, `/limit`, `/help`, ...). It lists every download, including ones
-started from the command line, ones sent from the browser, and ones cut off
-by a shutdown. Up to three run at once and the rest queue (`/max`); a link
-you copy is offered in the prompt.
-
-`rdm update` installs the latest release, checked against its SHA-256 sums.
-
-Downloads are recorded in `%APPDATA%\rdm\downloads.json`. Each running
-download holds a lock file, which the OS releases when the process ends, so a
-download whose window was closed shows as paused rather than as "downloading".
-
-## Use it from the browser
-
-The extension catches downloads in Chrome, Edge, Brave, Chromium or Firefox and hands
-them to the engine together with the page's cookies, so files behind a login
-download too.
-
-1. **Install the engine.** In the project folder, double-click
-   `install.cmd` (or run `powershell -ExecutionPolicy Bypass -File
-   .\install.ps1`). It builds rdm, copies `rdm.exe` and `rdm-host.exe` to
-   `%LOCALAPPDATA%\rdm\bin`, adds that folder to your PATH (it adds to PATH,
-   never replaces it) and registers the connector for Chrome, Edge, Brave and
-   Chromium. No admin rights are needed. Rebuilding or moving the project
-   folder no longer breaks the browser connection, because the browser runs
-   the installed copy. Run the installer again after updating rdm.
-2. **Load the extension.** Open `chrome://extensions` (or `edge://extensions`,
-   `brave://extensions`), turn on **Developer mode**, click **Load unpacked**,
-   and pick the `extension` folder (the installer opens it for you).
-3. **Check.** A setup page opens on first install and turns green once the
-   engine answers. The toolbar popup shows the engine version and download
-   folder.
-4. **Firefox** (optional). Open `about:debugging`, click **This Firefox**,
-   then **Load Temporary Add-on**, and choose `manifest.json` in the folder
-   the installer names (`target\extension-firefox` from the source code,
-   `extension-firefox` in a release). Firefox only keeps an unsigned add-on
-   until it closes, so load it again next time; that goes away once the
-   add-on is published on addons.mozilla.org. For login cookies to reach rdm
-   in Firefox, allow the add-on *Access your data for all websites* under
-   its Permissions.
-
-The extension ID is `pknafknpfgklbjopbclhcoadpjdkpngi`, fixed by the key in
-the manifest; the connector only accepts that ID. To allow another, run
-`rdm-host install --extension-id <ID>`. To remove everything,
-`install.cmd -Uninstall` (downloads and settings are kept).
-
-Using it:
-
-- Downloads you start in the browser go to rdm. Untick *Take over browser
-  downloads* in the popup to switch that off. If the engine isn't running,
-  downloads stay in the browser.
-- **Send a link with a speed:** click the rdm toolbar icon, paste a link,
-  pick a speed (full speed, 10 MiB/s down to 100 KiB/s, or *Custom…* such as
-  `750K` or `3M`) and press **Download**.
-- **Right-click a link** and choose **Download with rdm**, then *Download
-  (default speed)*, *At full speed*, or a limit.
-- **Change the speed of a running download** with the speed list on its entry
-  in the popup. It takes effect at once, without dropping any connection.
-- **Default speed**, in the popup, applies to downloads taken over from the
-  browser and to *Download (default speed)* in the right-click menu.
-- **Choose where files go.** *Settings ▸ Download folder ▸ Change…* opens a
-  Windows folder window and makes the chosen folder the default. In the send
-  box, *Save to* picks a folder for one download; *Choose another folder…*
-  adds one. rdm saves only into folders you picked this way, so a web page
-  can never choose where a file lands.
-- **See downloads in the rdm window.** *Open rdm* in the popup opens the
-  download manager in a terminal; browser downloads show there as *in
-  browser* and are announced as they arrive. Tick *Open the rdm window when
-  a download starts* (under Settings) to open it each time you send one.
-
-Settings live in `%APPDATA%\rdm\host.json` (`~/.config/rdm/host.json` on
-Linux):
-
-```json
-{
-  "downloadDir": "C:\\Users\\you\\Downloads",
-  "connections": 8,
-  "maxConnections": 16,
-  "maxJobs": 3,
-  "rateLimit": null,
-  "allowPrivate": false,
-  "folders": []
-}
+```powershell
+rdm
 ```
 
-When the browser closes, running downloads pause and save their state.
-**Resume** in the popup continues them later.
+Paste a link and press Enter. Type `/` for commands or `/help` for keys:
 
-Safety rules for browser hand-offs (a web page can start a download):
-- Only the extension ID in the manifest can start the host. The browser
-  enforces this.
-- Files are saved only to `downloadDir` or to a folder you picked in the
-  Windows folder window (`folders`). A web page can't choose a folder. The
-  extension can suggest a name, and the engine sanitizes it.
-- `Cookie` and `Authorization` go only to the origin they were given for,
-  never to a host a redirect points at. They are never written to disk.
-- Loopback and LAN addresses stay blocked unless `allowPrivate` is set.
-- Engine-controlled headers (`Range`, `Host`, `Proxy-*`, ...) can't be set,
-  and a value containing CR/LF is rejected.
+| Command | Does |
+| --- | --- |
+| *a link* | Download it |
+| `/pause [#\|all]`, `/resume [#\|all]` | Pause or resume |
+| `/limit 3 2M` | Change download #3's speed now |
+| `/link 3 <new link>` | Continue #3 with a fresh link |
+| `/max 2` | Run two at a time; the rest queue |
+| `/list`, `/delete 3`, `/dir`, `/update` | List, delete, set the folder, update rdm |
 
-## Use the library
+### Use it from the browser
+
+1. Install rdm as above. It registers itself with your browsers.
+2. Open `chrome://extensions` (or `edge://extensions`), turn on **Developer
+   mode**, click **Load unpacked**, and choose `%LOCALAPPDATA%\rdm\extension`.
+3. A setup page opens and turns green when rdm answers.
+
+Downloads you start in the browser now go to rdm. Click the rdm toolbar icon to
+send a link with a chosen speed and folder, or right-click a link and choose
+**Download with rdm**. Firefox, settings and the safety rules are covered in
+[Getting started](docs/getting-started.md#8-download-from-the-browser-optional).
+
+### As a Rust library
 
 ```rust
 use rdm_core::{Config, Downloader, Event, Request};
@@ -166,81 +205,126 @@ use rdm_core::{Config, Downloader, Event, Request};
 let dl = Downloader::new(Config::default())?;
 let mut job = dl.start(Request::new(url, "downloads").sha256(hex));
 while let Some(ev) = job.events().recv().await {
-    if let Event::Progress(p) = ev { /* render */ }
+    if let Event::Progress(p) = ev { /* draw progress */ }
 }
 let path = job.wait().await?;
 ```
 
-`job.control()` gives `pause()` (keeps `.part` and state for resume) and
-`cancel()` (deletes them). `Request::header(name, value)` adds request
-headers such as cookies. See the safety rules above.
+`job.control()` can `pause()`, `cancel()` or `set_rate_limit()` while it runs.
+
+## Documentation
+
+| | |
+| --- | --- |
+| [Getting started](docs/getting-started.md) | Install, first download, pause and resume, the download manager, the browser, troubleshooting |
+| [Command reference](docs/commands.md) | Every option of `rdm`, `rdm-host` and `rdm-testserver`, keys, settings and exit codes |
+| [Examples](docs/examples.md) | Ready-to-copy commands |
+| [User guide (PDF)](docs/rdm-user-guide.pdf) | All of the above as a printable document |
+| [Changelog](CHANGELOG.md) | What changed in each release |
 
 ## How it works
 
-1. **Probe** with `Range: bytes=0-0`. Ranges count as supported only on a
-   valid `206` + `Content-Range`. `Accept-Ranges` is ignored.
-2. **Plan** segments (`plan.rs`, pure logic, property-tested). The default is
-   4 segments of at least 1 MiB.
-3. **Pre-allocate** `name.part`. Each worker writes only its own byte range
-   with positional writes on a blocking thread. There is no merge step.
-4. **Save** `name.part.rdm` atomically (temp file + rename) every ~1 s or
-   4 MiB, after `fsync` of the data it describes.
-5. **Verify** size and optional SHA-256, rename `.part` to the final name,
-   delete the state.
+1. **Probe** the server with `Range: bytes=0-0`. Ranges count as supported only
+   on a valid `206` with `Content-Range`.
+2. **Plan** segments and **pre-allocate** `name.part`. Each connection writes
+   only its own byte range straight into that file, so there is no merge step.
+3. **Save** progress to `name.part.rdm` atomically about once a second, after
+   the data it describes is on disk.
+4. **Verify** the size (and SHA-256 if given), then rename `.part` to the final
+   name.
 
-Reliability:
-- Retries use backoff with jitter and honor `Retry-After`.
-- A network outage is ridden out: connection failures are retried for 30
-  minutes (`--retry-for`), not a fixed number of times, so a router restart
-  doesn't end a long download. Server errors such as 503 still give up after
-  8 tries in a row.
-- A stalled connection is dropped and only its segment is retried.
-- A server that lies about ranges triggers a fallback to one stream.
-- `If-Range` on every request detects a changed file, and the download
-  restarts from zero rather than mixing versions.
-- A refresh hook handles expired signed links.
-- Connections per host are capped.
-- An idle worker steals half of the largest remaining segment.
-- An adaptive connection count reacts to throughput and 429s.
-- A connection running far below the median speed is replaced.
-- Optional rate limits, and a sequential mode for playback while
-  downloading.
+`If-Range` on every request detects a file that changed on the server.
+Network-level failures are retried for a set time; server errors such as 503
+are retried a set number of times and honour `Retry-After`. The network policy
+is checked against the resolved address inside the HTTP client, so DNS
+rebinding can't reach your local network, and every redirect is checked again.
 
-Security:
-- **SSRF:** `NetworkPolicy::PublicOnly` is checked against *resolved* IPs
-  inside the HTTP client's DNS resolver, so the connection goes to the
-  validated address (no DNS rebinding). The same check runs on IP literals
-  and on every redirect hop.
-- **Redirects:** http/https only, capped at 10.
-- **No proxies.**
-- **Filenames:** server-supplied names are sanitized (separators, `..`,
-  control characters, Windows reserved names, length), and the final path
-  must sit directly in the target folder.
-- **Logs** strip userinfo and query strings from URLs.
+## Project layout
 
-## Tests
+| Path | What it is |
+| --- | --- |
+| [`crates/rdm-core`](crates/rdm-core) | The download engine: a library with no UI |
+| [`crates/rdm-cli`](crates/rdm-cli) | The `rdm` command and the terminal download manager |
+| [`crates/rdm-host`](crates/rdm-host) | `rdm-host`, the program browsers start to hand downloads to rdm |
+| [`crates/rdm-library`](crates/rdm-library) | The download list shared by the three above |
+| [`crates/rdm-testserver`](crates/rdm-testserver) | A mock server whose misbehaviour tests can script |
+| [`extension/`](extension) | The browser extension (plain JavaScript, no build step) |
+| [`docs/`](docs) | User documentation and the PDF guide's generator |
+| [`tests/extension`](tests/extension), [`scripts/`](scripts) | Extension tests and end-to-end checks |
 
-```text
-cargo test --workspace                       # about a minute
-cd tests/extension && npm install && npm test # the extension popup, in jsdom
-RDM_CRASH_ITERS=100 cargo test -p rdm-cli --test crash -- --nocapture
-cargo test --release -p rdm-core --test perf -- --ignored --nocapture --test-threads=1
-```
+## Roadmap
 
-See [bench/RESULTS.md](bench/RESULTS.md) for recorded numbers.
+rdm is young. These are planned, roughly in order; ideas and pull requests are
+welcome.
+
+**Getting it to everyone**
+- [ ] Publish the extension on the Chrome Web Store, Edge Add-ons and
+      addons.mozilla.org, so no Developer mode is needed and Firefox keeps it.
+- [ ] Code-sign the Windows programs, so Windows doesn't warn before running
+      them.
+- [ ] Sign releases, so `rdm update` can prove a download came from this
+      project.
+- [ ] Packages for `winget` and Scoop.
+- [ ] A Linux installer and desktop testing; macOS builds.
+- [ ] An "update available" notice in the browser popup.
+
+**Features**
+- [ ] A background service, so downloads keep going with no window open and
+      start with Windows.
+- [ ] Scheduling: start or pause at set times, and speed limits by time of
+      day.
+- [ ] Per-site settings, such as a connection cap for sites that block many
+      connections.
+- [ ] Upload finished downloads straight to Google Drive.
+- [ ] Mirrors: fetch one file from several servers at once.
+- [ ] Video streams (HLS `.m3u8`): download every piece into one file.
+- [ ] Site plugins that turn a file-hosting page into a direct link.
+- [ ] Desktop notifications when a download finishes or its link expires.
+- [ ] Remote control of your downloads from your phone or another computer.
+- [ ] Light theme and more layout options in the terminal manager.
 
 ## Known limitations
 
-- Downloads with no `ETag`/`Last-Modified` cannot be resumed safely across
-  runs, so they restart from zero.
-- A server with no range support gets one stream that restarts from zero on
-  any failure. A server with ranges but no reported size gets one stream
-  that continues after failures within a run, but cannot resume after the
-  process exits (the state file needs a size).
-- The state file is JSON next to the download. It stores a hash of the URL,
-  not the URL itself. SQLite is planned for the server.
-- CI runs on Linux and Windows. macOS is not tested.
-- A download that answers a submitted form (`POST`) stays with the
-  browser: rdm can't repeat the form's data.
-- In Firefox the extension loads as a temporary add-on, which Firefox
-  removes when it closes, until it is published on addons.mozilla.org.
+- A server that doesn't identify file versions (no `ETag` or
+  `Last-Modified`) can't be resumed safely, so that download starts over.
+- A server without range support gets one connection, which restarts from
+  zero if interrupted.
+- A download that answers a submitted form (`POST`) stays with the browser.
+- In Firefox the extension is a temporary add-on until it is published.
+- CI runs on Windows and Linux; macOS isn't tested.
+
+## Contributing
+
+Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to
+build, which checks to run, and what a good change looks like. In short:
+
+```text
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+## Security
+
+Please report vulnerabilities privately, as described in
+[SECURITY.md](SECURITY.md), which also lists what rdm defends against.
+
+## License
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option. Unless you say otherwise, any contribution you submit is
+licensed the same way, without extra terms.
+
+## Acknowledgements
+
+rdm was built with [Claude Code](https://claude.com/claude-code), Anthropic's
+agentic coding tool, working alongside the maintainer. Commits made that way
+carry a `Co-Authored-By: Claude` line.
+
+It stands on [Tokio](https://tokio.rs), [reqwest](https://github.com/seanmonstar/reqwest),
+[ratatui](https://ratatui.rs), [crossterm](https://github.com/crossterm-rs/crossterm)
+and [governor](https://github.com/boinkor-net/governor), among others.

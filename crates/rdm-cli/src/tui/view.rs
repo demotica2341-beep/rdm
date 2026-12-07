@@ -7,26 +7,45 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{
+    Block, BorderType, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap,
+};
 
-use super::{ACCENT, App, Item, Pending, Run, dim, short_path};
+use super::{ACCENT, App, Areas, Item, Pending, Run, dim, short_path};
 use crate::library::{Source, Status};
 use crate::{eta, human};
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-/// Rows of downloads the panel shows before "and N more".
-const PANEL_ROWS: usize = 6;
+/// Rows of downloads the panel shows at once; more scroll.
+pub(super) const PANEL_ROWS: usize = 6;
 const MENU_ROWS: usize = 8;
+
+/// A vertical scrollbar in the right-hand column of `area`, for `total`
+/// rows of which `shown` are visible from `top`. Draws nothing when
+/// everything fits.
+fn scrollbar(f: &mut Frame, area: Rect, total: usize, shown: usize, top: usize) {
+    if total <= shown || area.height == 0 {
+        return;
+    }
+    let mut state = ScrollbarState::new(total.saturating_sub(shown))
+        .viewport_content_length(shown)
+        .position(top);
+    let bar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+        .begin_symbol(None)
+        .end_symbol(None)
+        .track_symbol(Some("│"))
+        .track_style(dim())
+        .thumb_symbol("█")
+        .thumb_style(Style::new().fg(Color::Gray));
+    f.render_stateful_widget(bar, area, &mut state);
+}
 
 pub(super) fn render(app: &mut App, f: &mut Frame) {
     let count = app.unfinished().count();
     let shown = count.min(PANEL_ROWS);
-    let more = count - shown;
-    let panel_h = if shown == 0 {
-        0
-    } else {
-        shown + usize::from(more > 0) + 1
-    } as u16;
+    // Keep the panel's scroll position inside the list.
+    app.panel_scroll = app.panel_scroll.min(count - shown);
+    let panel_h = if shown == 0 { 0 } else { shown + 1 } as u16;
 
     let [log_area, panel_area, input_area, status_area] = Layout::vertical([
         Constraint::Min(3),
@@ -37,16 +56,24 @@ pub(super) fn render(app: &mut App, f: &mut Frame) {
     .areas(f.area());
 
     render_log(app, f, log_area);
-    let app = &*app;
-    let mut panel: Vec<&Item> = app.unfinished().collect();
-    // Running ones first, then by number.
-    panel.sort_by_key(|i| (!app.running.contains_key(&i.entry.id), i.entry.id));
-    if shown > 0 {
-        render_panel(app, f, panel_area, &panel[..shown], more);
-    }
-    render_input(app, f, input_area);
-    render_status(app, f, status_area);
-    render_menu(app, f, input_area);
+    let menu = {
+        let app = &*app;
+        let mut panel: Vec<&Item> = app.unfinished().collect();
+        // Running ones first, then by number.
+        panel.sort_by_key(|i| (!app.running.contains_key(&i.entry.id), i.entry.id));
+        if shown > 0 {
+            render_panel(app, f, panel_area, &panel, app.panel_scroll, shown);
+        }
+        render_input(app, f, input_area);
+        render_status(app, f, status_area);
+        render_menu(app, f, input_area)
+    };
+    // Where things are, for the mouse wheel.
+    app.areas = Areas {
+        log: log_area,
+        panel: panel_area,
+        menu,
+    };
 }
 
 /// The welcome box, sized to the window. Below 48 columns the box would
@@ -109,16 +136,27 @@ fn render_log(app: &mut App, f: &mut Frame, area: Rect) {
     };
     lines.extend(app.log.iter().cloned());
     let para = Paragraph::new(lines).wrap(Wrap { trim: false });
-    let total = para.line_count(area.width);
-    let room = total.saturating_sub(area.height as usize);
+    let height = area.height as usize;
+    // When the log is taller than the window, its last column holds a
+    // scrollbar, so the text wraps one column earlier.
+    let mut text_area = area;
+    let mut total = para.line_count(area.width);
+    if total > height && area.width > 1 {
+        text_area.width -= 1;
+        total = para.line_count(text_area.width);
+    }
+    let room = total.saturating_sub(height);
     // Keep the scroll position inside what exists, so PgDn works at once
     // after jumping to the top.
     app.scroll = app.scroll.min(room);
     let top = room - app.scroll;
-    f.render_widget(para.scroll((top.min(u16::MAX as usize) as u16, 0)), area);
+    f.render_widget(para.scroll((top.min(u16::MAX as usize) as u16, 0)), text_area);
+    scrollbar(f, area, total, height, top);
 }
 
-fn render_panel(app: &App, f: &mut Frame, area: Rect, items: &[&Item], more: usize) {
+/// The downloads panel: `shown` rows of `items` from `first`, with a
+/// scrollbar when there are more.
+fn render_panel(app: &App, f: &mut Frame, area: Rect, items: &[&Item], first: usize, shown: usize) {
     let active = items.iter().filter(|i| i.status == Status::Downloading).count();
     let speed: f64 = app
         .items
@@ -136,6 +174,18 @@ fn render_panel(app: &App, f: &mut Frame, area: Rect, items: &[&Item], more: usi
             dim(),
         ));
     }
+    let more = items.len() > shown;
+    if more {
+        title.push(Span::styled(
+            format!(
+                "· {}–{} of {} · Ctrl-↑↓ or wheel to scroll ",
+                first + 1,
+                first + shown,
+                items.len()
+            ),
+            dim(),
+        ));
+    }
     let block = Block::new()
         .borders(Borders::TOP)
         .border_style(dim())
@@ -143,22 +193,26 @@ fn render_panel(app: &App, f: &mut Frame, area: Rect, items: &[&Item], more: usi
     let inner = block.inner(area);
     f.render_widget(block, area);
 
-    let mut lines: Vec<Line> = items
+    let mut rows = inner;
+    if more {
+        rows.width = rows.width.saturating_sub(1); // the scrollbar's column
+    }
+    let lines: Vec<Line> = items
         .iter()
+        .skip(first)
+        .take(shown)
         .map(|it| {
             panel_row(
                 it,
                 app.running.get(&it.entry.id),
                 app.is_queued(it.entry.id),
-                inner.width as usize,
+                rows.width as usize,
                 app.tick,
             )
         })
         .collect();
-    if more > 0 {
-        lines.push(Line::styled(format!("   … and {more} more  (/list)"), dim()));
-    }
-    f.render_widget(Paragraph::new(lines), inner);
+    f.render_widget(Paragraph::new(lines), rows);
+    scrollbar(f, inner, items.len(), shown, first);
 }
 
 /// One download in the panel:
@@ -326,10 +380,11 @@ fn render_input(app: &App, f: &mut Frame, area: Rect) {
 
 const DIM_BORDER: Color = Color::DarkGray;
 
-fn render_menu(app: &App, f: &mut Frame, input: Rect) {
+/// The command menu above the prompt. Returns where it was drawn.
+fn render_menu(app: &App, f: &mut Frame, input: Rect) -> Option<Rect> {
     let items = app.composer.menu_items();
     if items.is_empty() || app.pending.is_some() {
-        return;
+        return None;
     }
     let sel = app.composer.menu.min(items.len() - 1);
     let rows = items.len().min(MENU_ROWS);
@@ -363,11 +418,29 @@ fn render_menu(app: &App, f: &mut Frame, input: Rect) {
             ])
         })
         .collect();
+    let more = items.len() > rows;
+    let title = if more {
+        format!(
+            " {}/{} · ↑↓ or wheel to choose · Tab complete · Enter run ",
+            sel + 1,
+            items.len()
+        )
+    } else {
+        " ↑↓ choose · Tab complete · Enter run ".to_owned()
+    };
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(dim())
-        .title_bottom(Line::styled(" ↑↓ choose · Tab complete · Enter run ", dim()));
-    f.render_widget(Paragraph::new(lines).block(block), area);
+        .title_bottom(Line::styled(title, dim()));
+    let inner = block.inner(area);
+    let mut text = inner;
+    if more {
+        text.width = text.width.saturating_sub(1);
+    }
+    f.render_widget(block, area);
+    f.render_widget(Paragraph::new(lines), text);
+    scrollbar(f, inner, items.len(), rows, first);
+    Some(area)
 }
 
 fn render_status(app: &App, f: &mut Frame, area: Rect) {

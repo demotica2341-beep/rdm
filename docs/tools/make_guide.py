@@ -430,7 +430,7 @@ table(["Command", "What it does"], [
     [c("/clipboard [on|off]"), f"Offer links you copy. {c('off')} stops rdm looking at the clipboard"],
     [c("/update"), "Check for a newer rdm"],
     [c("/connections [n]"), "Show or set connections for new downloads"],
-    [c("/clear"), "Clear the screen"],
+    [c("/clear"), "Clear the log (the rdm header stays)"],
     [c("/help"), "Show the commands and keys"],
     [c("/quit"), "Pause running downloads and exit"],
 ], [52, 118])
@@ -442,9 +442,12 @@ table(["Key", "What it does"], [
     ["Tab", "Complete a command from the menu, or take the copied link offered in the prompt"],
     ["Up / Down", "Choose from the menu, or go back through earlier lines"],
     ["PgUp / PgDn", "Scroll the log. Ctrl-End jumps back to the bottom"],
+    ["Ctrl-Up / Ctrl-Down", "Scroll the downloads panel when it lists more than six"],
+    ["Mouse wheel", "Scroll the log, downloads or command menu under the pointer"],
+    ["Shift-drag", "Select text to copy (the mouse is used for scrolling)"],
     ["Esc", "Close the menu, or clear the line"],
     ["Ctrl-U / Ctrl-W", "Clear the line / delete the last word"],
-    ["Ctrl-L", "Clear the screen"],
+    ["Ctrl-L", "Clear the log (the rdm header stays)"],
     ["Ctrl-C", "Clear the line. Press it twice on an empty line to quit; running downloads are paused first"],
     ["?", "Show help (on an empty line)"],
 ], [36, 134])

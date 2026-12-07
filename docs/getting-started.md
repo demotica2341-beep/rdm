@@ -145,7 +145,7 @@ running pauses that one.
 | `/clipboard [on\|off]` | Offer links you copy. `off` stops rdm looking at the clipboard |
 | `/update` | Check for a newer rdm |
 | `/connections [n]` | Show or set connections for new downloads |
-| `/clear` | Clear the screen |
+| `/clear` | Clear the log (the rdm header stays) |
 | `/help` | Show the commands and keys |
 | `/quit` | Pause running downloads and exit |
 
@@ -158,9 +158,12 @@ Short forms work too: `/pa 1` is `/pause 1`, and `/rm`, `/ls`, `/retry`,
 | `Tab` | Complete a command from the menu, or take the copied link offered in the prompt |
 | `↑` `↓` | Choose from the menu, or go back through earlier lines |
 | `PgUp` `PgDn` | Scroll the log. `Ctrl-End` jumps back to the bottom |
+| `Ctrl-↑` `Ctrl-↓` | Scroll the downloads panel when it lists more than six |
+| Mouse wheel | Scroll whatever is under the pointer: log, downloads or command menu |
+| `Shift`-drag | Select text to copy (the mouse is used for scrolling) |
 | `Esc` | Close the menu, or clear the line |
 | `Ctrl-U` / `Ctrl-W` | Clear the line / delete the last word |
-| `Ctrl-L` | Clear the screen |
+| `Ctrl-L` | Clear the log (the rdm header stays) |
 | `Ctrl-C` | Clear the line. Press it twice on an empty line to quit |
 | `?` | Show help (on an empty line) |
 

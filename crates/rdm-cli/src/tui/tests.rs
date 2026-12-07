@@ -120,12 +120,162 @@ async fn the_welcome_box_fits_narrow_windows() {
             assert!(first.starts_with('✻'), "width {width}:\n{out}");
         }
     }
-    // The folder shown follows /dir, and /clear removes the box.
+    // The folder shown follows /dir, and /clear keeps the box.
     let other = s.dir.join("games");
     send(&mut s.app, &format!("/dir {}", other.display()));
     assert!(screen(&mut s.app, 160, 24).contains("games"));
+    send(&mut s.app, "/list");
+    assert!(screen(&mut s.app, 160, 40).contains("No downloads yet"));
     send(&mut s.app, "/clear");
-    assert!(!screen(&mut s.app, 120, 24).contains("Welcome to rdm"));
+    let out = screen(&mut s.app, 120, 24);
+    assert!(out.contains("Welcome to rdm"), "the logo went away:\n{out}");
+    assert!(
+        !out.contains("No downloads yet"),
+        "the log was not cleared:\n{out}"
+    );
+    // Ctrl-L does the same.
+    send(&mut s.app, "/list");
+    s.app
+        .on_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL));
+    let out = screen(&mut s.app, 120, 24);
+    assert!(
+        out.contains("Welcome to rdm") && !out.contains("No downloads yet"),
+        "{out}"
+    );
+}
+
+/// The last column of a rendered screen, top to bottom.
+fn last_column(out: &str, w: usize) -> String {
+    out.lines()
+        .map(|l| l.chars().chain(std::iter::repeat(' ')).nth(w - 1).unwrap())
+        .collect()
+}
+
+/// A wheel turn at a screen position.
+fn wheel(app: &mut App, up: bool, column: u16, row: u16) {
+    use crossterm::event::{MouseEvent, MouseEventKind};
+    app.on_term(Term::Mouse(MouseEvent {
+        kind: if up {
+            MouseEventKind::ScrollUp
+        } else {
+            MouseEventKind::ScrollDown
+        },
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }));
+}
+
+/// The row of the first line containing `text`.
+fn row_of(out: &str, text: &str) -> u16 {
+    out.lines()
+        .position(|l| l.contains(text))
+        .expect("text on screen") as u16
+}
+
+#[tokio::test]
+async fn every_download_can_be_scrolled_to_in_the_panel() {
+    let mut s = setup(&[]);
+    let dir = s.dir.clone();
+    s.app
+        .lib
+        .update(|l| {
+            for i in 1..=14 {
+                let id = l.add(
+                    format!("https://host/f{i:02}.bin"),
+                    dir.clone(),
+                    Some(format!("file-{i:02}.bin")),
+                    Options::default(),
+                );
+                l.get_mut(id).unwrap().status = Status::Paused;
+            }
+        })
+        .unwrap();
+    s.app.reload();
+    let (w, h) = (120u16, 30u16);
+    let out = screen(&mut s.app, w, h);
+    println!("{out}");
+    assert!(out.contains("1–6 of 14"), "{out}");
+    assert!(
+        out.contains("file-01.bin") && out.contains("file-06.bin") && !out.contains("file-07.bin"),
+        "{out}"
+    );
+    // A scrollbar in the panel's last column.
+    let col = last_column(&out, w as usize);
+    assert!(col.contains('█') && col.contains('│'), "no scrollbar:\n{col}");
+
+    // Ctrl-↓ scrolls one row.
+    s.app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::CONTROL));
+    let out = screen(&mut s.app, w, h);
+    assert!(
+        out.contains("2–7 of 14") && out.contains("file-07.bin") && !out.contains("file-01.bin"),
+        "{out}"
+    );
+
+    // The wheel over the panel scrolls it, and stops at the end.
+    let row = row_of(&out, "file-07.bin");
+    for _ in 0..20 {
+        wheel(&mut s.app, false, 10, row);
+    }
+    let out = screen(&mut s.app, w, h);
+    assert!(out.contains("9–14 of 14") && out.contains("file-14.bin"), "{out}");
+    // And back to the top.
+    for _ in 0..20 {
+        wheel(&mut s.app, true, 10, row);
+    }
+    assert!(screen(&mut s.app, w, h).contains("1–6 of 14"));
+    // Plain ↑ still walks the prompt history, not the panel.
+    s.app.on_key(key(KeyCode::Down));
+    assert!(screen(&mut s.app, w, h).contains("1–6 of 14"));
+}
+
+#[tokio::test]
+async fn the_log_has_a_scrollbar_and_the_wheel_scrolls_it() {
+    let mut s = setup(&[]);
+    for _ in 0..3 {
+        send(&mut s.app, "/help");
+    }
+    let (w, h) = (100u16, 24u16);
+    let out = screen(&mut s.app, w, h);
+    let col = last_column(&out, w as usize);
+    assert!(col.contains('█'), "no scrollbar on a long log:\n{out}");
+    // At the bottom: the newest help is on screen, the logo is not.
+    assert!(!out.contains("Welcome to rdm"), "{out}");
+    // The wheel over the log scrolls back to the top, where the logo is.
+    for _ in 0..200 {
+        wheel(&mut s.app, true, 5, 5);
+    }
+    let out = screen(&mut s.app, w, h);
+    assert!(out.contains("Welcome to rdm"), "{out}");
+    assert!(out.contains("scrolled up"), "{out}");
+    // A short log has no scrollbar.
+    let mut fresh = setup(&[]);
+    let out = screen(&mut fresh.app, w, h);
+    assert!(!last_column(&out, w as usize).contains('█'), "{out}");
+}
+
+#[tokio::test]
+async fn the_command_menu_scrolls_to_every_command() {
+    let mut s = setup(&[]);
+    s.app.on_key(key(KeyCode::Char('/')));
+    let (w, h) = (110u16, 30u16);
+    let out = screen(&mut s.app, w, h);
+    println!("{out}");
+    let total = super::command::COMMANDS.len();
+    assert!(total > 8);
+    assert!(out.contains(&format!("1/{total}")), "{out}");
+    assert!(out.contains("/get") && !out.contains("/quit"), "{out}");
+    // The wheel over the menu moves through it to the last command.
+    let row = row_of(&out, "/get");
+    for _ in 0..total - 1 {
+        wheel(&mut s.app, false, 10, row);
+    }
+    let out = screen(&mut s.app, w, h);
+    assert!(
+        out.contains(&format!("{total}/{total}")) && out.contains("/quit"),
+        "{out}"
+    );
+    assert_eq!(s.app.composer.menu_selected().unwrap().name, "/quit");
 }
 
 #[tokio::test]

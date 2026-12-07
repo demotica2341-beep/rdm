@@ -157,8 +157,45 @@ impl App {
         match t {
             Term::Key(k) if k.kind != KeyEventKind::Release => self.on_key(k),
             Term::Paste(text) => self.composer.paste(&text),
+            Term::Mouse(m) => self.on_mouse(m),
             _ => {}
         }
+    }
+
+    /// The mouse wheel scrolls whatever is under the pointer: the command
+    /// menu, the downloads panel, or the log.
+    pub(super) fn on_mouse(&mut self, m: crossterm::event::MouseEvent) {
+        use crossterm::event::MouseEventKind::{ScrollDown, ScrollUp};
+        let up = match m.kind {
+            ScrollUp => true,
+            ScrollDown => false,
+            _ => return,
+        };
+        let at = ratatui::layout::Position::new(m.column, m.row);
+        if self.areas.menu.is_some_and(|r| r.contains(at)) {
+            if up {
+                self.composer.up();
+            } else {
+                self.composer.down();
+            }
+        } else if self.areas.panel.contains(at) {
+            self.scroll_panel(up);
+        } else if self.areas.log.contains(at) {
+            self.scroll = if up {
+                self.scroll.saturating_add(3)
+            } else {
+                self.scroll.saturating_sub(3)
+            };
+        }
+    }
+
+    /// One row up or down in the downloads panel. The view keeps it in range.
+    pub(super) fn scroll_panel(&mut self, up: bool) {
+        self.panel_scroll = if up {
+            self.panel_scroll.saturating_sub(1)
+        } else {
+            self.panel_scroll.saturating_add(1)
+        };
     }
 
     pub(super) fn on_key(&mut self, k: KeyEvent) {
@@ -192,6 +229,8 @@ impl App {
             KeyCode::Enter => self.submit(),
             KeyCode::Tab if menu_open => self.composer.complete(),
             KeyCode::Tab if self.composer.is_empty() && self.offer.is_some() => self.accept_offer(),
+            KeyCode::Up if ctrl => self.scroll_panel(true),
+            KeyCode::Down if ctrl => self.scroll_panel(false),
             KeyCode::Up => self.composer.up(),
             KeyCode::Down => self.composer.down(),
             KeyCode::PageUp => self.scroll = self.scroll.saturating_add(10),
@@ -199,8 +238,8 @@ impl App {
             KeyCode::End if ctrl => self.scroll = 0,
             KeyCode::Home if ctrl => self.scroll = usize::MAX / 2,
             KeyCode::Char('l') if ctrl => {
+                // The welcome box stays: it is the header, not log text.
                 self.log.clear();
-                self.show_welcome = false;
                 self.scroll = 0;
             }
             KeyCode::Esc if self.composer.is_empty() && self.offer.is_some() => self.offer = None,
