@@ -89,10 +89,68 @@ impl Entry {
 
     /// Bytes on disk according to the resume state, if there is one.
     pub fn saved_bytes(&self) -> Option<u64> {
-        let part = rdm_core::sink::part_path(&self.path()?);
-        rdm_core::state::State::load(&rdm_core::state::state_path(&part)).map(|s| s.downloaded())
+        self.saved_progress().map(|(b, _)| b)
     }
 
+    /// Bytes on disk according to the resume state, and when that state was
+    /// saved (the state file's modification time).
+    pub fn saved_progress(&self) -> Option<(u64, SystemTime)> {
+        let part = rdm_core::sink::part_path(&self.path()?);
+        let sp = rdm_core::state::state_path(&part);
+        let state = rdm_core::state::State::load(&sp)?;
+        let at = fs::metadata(&sp).and_then(|m| m.modified()).ok()?;
+        Some((state.downloaded(), at))
+    }
+}
+
+/// The speed of a download run by another program, worked out from its
+/// saved progress.
+///
+/// The other program saves about once a second, and the reader looks about
+/// once a second, so dividing what changed between two looks by the time
+/// between them reads none, one or two saves: zero, the speed, or double
+/// it. This uses the saves' own times instead, over a few seconds.
+#[derive(Debug, Default, Clone)]
+pub struct SavedRate {
+    saves: std::collections::VecDeque<(SystemTime, u64)>,
+}
+
+impl SavedRate {
+    /// How far back the speed looks.
+    const WINDOW: std::time::Duration = std::time::Duration::from_secs(4);
+    /// No save for this long means the download isn't moving.
+    const STALE: std::time::Duration = std::time::Duration::from_secs(5);
+
+    /// Records a save (repeats of the last one are ignored) and returns the
+    /// speed in bytes per second as of `now`.
+    pub fn update(&mut self, bytes: u64, saved_at: SystemTime, now: SystemTime) -> f64 {
+        match self.saves.back() {
+            Some(&(t, b)) if t == saved_at && b == bytes => {}
+            // Started over, or the clock went back: begin again.
+            Some(&(t, b)) if saved_at < t || bytes < b => {
+                self.saves.clear();
+                self.saves.push_back((saved_at, bytes));
+            }
+            _ => self.saves.push_back((saved_at, bytes)),
+        }
+        while self.saves.len() > 2
+            && saved_at.duration_since(self.saves[1].0).unwrap_or_default() >= Self::WINDOW
+        {
+            self.saves.pop_front();
+        }
+        if now.duration_since(saved_at).unwrap_or_default() >= Self::STALE {
+            return 0.0;
+        }
+        let (t0, b0) = self.saves[0];
+        let dt = saved_at.duration_since(t0).unwrap_or_default().as_secs_f64();
+        if dt <= 0.0 {
+            return 0.0;
+        }
+        (bytes - b0) as f64 / dt
+    }
+}
+
+impl Entry {
     pub fn display_name(&self) -> String {
         self.file_name.clone().unwrap_or_else(|| {
             let path = self.url.split(['?', '#']).next().unwrap_or_default();
@@ -603,6 +661,41 @@ fn result_text(r: &rdm_core::Result<PathBuf>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_rate_is_steady_however_the_looks_fall() {
+        use std::time::Duration;
+        // A download at 2 MiB/s saved every 1.0 to 1.5 s, looked at every
+        // 0.9 s: the old way read 0, 2 or 4 MiB/s.
+        let t0 = UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let saves: Vec<f64> = (0..30)
+            .map(|i| i as f64 * 1.25 + if i % 2 == 0 { 0.0 } else { 0.25 })
+            .collect();
+        let mut r = SavedRate::default();
+        for look in 1..40 {
+            let now = look as f64 * 0.9;
+            let Some(&last) = saves.iter().rev().find(|&&s| s <= now) else {
+                continue;
+            };
+            let bytes = (last * 2.0 * 1048576.0) as u64;
+            let v = r.update(
+                bytes,
+                t0 + Duration::from_secs_f64(last),
+                t0 + Duration::from_secs_f64(now),
+            );
+            if now > 5.0 {
+                let mib = v / 1048576.0;
+                assert!((1.95..=2.05).contains(&mib), "look at {now:.1}s: {mib:.2} MiB/s");
+            }
+        }
+        // No new save for a while: it is not moving.
+        let v = r.update(
+            70 << 20,
+            t0 + Duration::from_secs(35),
+            t0 + Duration::from_secs(45),
+        );
+        assert_eq!(v, 0.0);
+    }
 
     fn lib() -> (tempfile::TempDir, Library) {
         let d = tempfile::tempdir().unwrap();

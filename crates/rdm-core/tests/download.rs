@@ -1260,3 +1260,43 @@ async fn unknown_size_resume_detects_changed_file() {
     assert_eq!(sha_file(out.path()), srv.sha256());
     assert_eq!(srv.stats().full_responses.load(Ordering::SeqCst), 2);
 }
+
+/// The speed shown for a limited download stays near the limit. Eight
+/// connections sharing a 2 MiB/s limit take turns in bursts; the speed used
+/// to be worked out over a quarter second and showed up to 7.5 MiB/s.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_limited_download_shows_a_steady_speed() {
+    let srv = TestServer::start(Behavior::sized(64 << 20)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = cfg();
+    c.connections = 8;
+    c.progress_interval = Duration::from_millis(250);
+    let limit = 2u32 << 20;
+    let mut start = None;
+    let mut shown = Vec::new();
+    let _ = run_with(
+        &dl(c),
+        Request::new(srv.file_url(), dir.path()).rate_limit(NonZeroU32::new(limit).unwrap()),
+        |ev, ctl| {
+            let Event::Progress(p) = ev else { return };
+            if p.downloaded == 0 {
+                return;
+            }
+            let t = start.get_or_insert_with(Instant::now).elapsed();
+            if t > Duration::from_secs(4) {
+                shown.push(p.bytes_per_sec);
+            }
+            if t > Duration::from_secs(7) {
+                ctl.cancel();
+            }
+        },
+    )
+    .await;
+    assert!(shown.len() > 5, "{shown:?}");
+    let max = shown.iter().cloned().fold(0.0, f64::max);
+    assert!(
+        max < 1.5 * f64::from(limit),
+        "shown up to {:.2} MiB/s for a 2 MiB/s limit",
+        max / 1048576.0
+    );
+}

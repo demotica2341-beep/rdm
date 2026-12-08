@@ -4,7 +4,17 @@ Notable changes to rdm. Versions follow [semantic versioning](https://semver.org
 
 ## Unreleased
 
-Nothing yet.
+### Fixed
+
+- With a speed limit set, the speed shown jumped between the limit and
+  several times it (up to 7.5 MiB/s for a 2 MiB/s limit with 8 connections).
+  The limit itself held; the speed was worked out over a quarter second, in
+  which connections sharing the limit deliver in bursts. It is now the
+  average over the last 3 seconds, in the terminal, the download manager
+  and the browser popup.
+- In the download manager, browser downloads showed 0, their speed or
+  double it in turn. Their speed now comes from the times their progress
+  was saved, over a few seconds.
 
 ## 0.2.3 - 2026-12-07
 

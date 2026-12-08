@@ -422,35 +422,88 @@ async fn save(ctx: &Arc<Ctx>, state: &mut State, sp: &Path) -> Result<()> {
     .await
 }
 
-/// Exponentially smoothed speed.
-struct Speedo {
-    last: u64,
-    at: Instant,
-    ema: f64,
+/// The current speed: bytes over the last [`SPEED_WINDOW`].
+///
+/// Connections sharing a speed limit take turns in short bursts, so the
+/// bytes of any quarter second swing between none and several times the
+/// limit. A speed over a few seconds shows the steady rate the limit lets
+/// through; an average of quarter-second rates (as before) did not.
+pub(crate) struct Speedo {
+    samples: std::collections::VecDeque<(Instant, u64)>,
 }
 
+/// How far back [`Speedo`] looks.
+pub(crate) const SPEED_WINDOW: Duration = Duration::from_secs(3);
+
 impl Speedo {
-    fn new(start: u64) -> Self {
+    pub(crate) fn new(start: u64) -> Self {
+        Self::starting_at(start, Instant::now())
+    }
+
+    fn starting_at(start: u64, at: Instant) -> Self {
         Self {
-            last: start,
-            at: Instant::now(),
-            ema: 0.0,
+            samples: std::collections::VecDeque::from([(at, start)]),
         }
     }
 
-    fn update(&mut self, now_bytes: u64) -> f64 {
-        let now = Instant::now();
-        let dt = now.duration_since(self.at).as_secs_f64();
-        if dt > 0.0 {
-            let inst = now_bytes.saturating_sub(self.last) as f64 / dt;
-            self.ema = if self.ema == 0.0 {
-                inst
-            } else {
-                0.3 * inst + 0.7 * self.ema
-            };
-            self.last = now_bytes;
-            self.at = now;
+    pub(crate) fn update(&mut self, now_bytes: u64) -> f64 {
+        self.update_at(now_bytes, Instant::now())
+    }
+
+    fn update_at(&mut self, now_bytes: u64, now: Instant) -> f64 {
+        self.samples.push_back((now, now_bytes));
+        // Keep one sample at least a window old, and none older than that.
+        while self.samples.len() > 2 && now.duration_since(self.samples[1].0) >= SPEED_WINDOW {
+            self.samples.pop_front();
         }
-        self.ema
+        let (t0, b0) = self.samples[0];
+        let dt = now.duration_since(t0).as_secs_f64();
+        if dt <= 0.0 {
+            return 0.0;
+        }
+        now_bytes.saturating_sub(b0) as f64 / dt
+    }
+}
+
+#[cfg(test)]
+mod speedo_tests {
+    use super::*;
+
+    #[test]
+    fn bursts_average_out_to_the_steady_rate() {
+        // 1 MiB/s delivered as 1 MiB every second in one quarter-second
+        // burst: every reading after the first window is close to 1 MiB/s.
+        let t0 = Instant::now();
+        let mut s = Speedo::starting_at(0, t0);
+        let mut bytes = 0u64;
+        for tick in 1..=40u64 {
+            if tick % 4 == 0 {
+                bytes += 1 << 20;
+            }
+            let v = s.update_at(bytes, t0 + Duration::from_millis(250 * tick));
+            if tick > 16 {
+                let mib = v / f64::from(1 << 20);
+                assert!((0.75..=1.34).contains(&mib), "tick {tick}: {mib:.2} MiB/s");
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_rate_shows_within_the_window() {
+        let t0 = Instant::now();
+        let mut s = Speedo::starting_at(0, t0);
+        let mut v = 0.0;
+        for tick in 1..=40u64 {
+            // 4 MiB/s for 5 s, then 1 MiB/s.
+            let bytes = if tick <= 20 {
+                tick * (1 << 20)
+            } else {
+                20 * (1 << 20) + (tick - 20) * (256 << 10)
+            };
+            v = s.update_at(bytes, t0 + Duration::from_millis(250 * tick));
+        }
+        assert!((v / f64::from(1 << 20) - 1.0).abs() < 0.01, "{v}");
+        // The window holds about three seconds of samples, not all of them.
+        assert!(s.samples.len() <= 14, "{}", s.samples.len());
     }
 }

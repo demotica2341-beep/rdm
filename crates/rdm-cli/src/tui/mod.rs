@@ -150,8 +150,8 @@ struct App {
     limit: Option<u32>,
     items: Vec<Item>,
     running: HashMap<u64, Run>,
-    /// Bytes and time seen last, for speeds of downloads run elsewhere.
-    seen: HashMap<u64, (u64, Instant)>,
+    /// Saved progress of downloads run elsewhere, for their speeds.
+    seen: HashMap<u64, crate::library::SavedRate>,
     log: Vec<Line<'static>>,
     /// Lines scrolled back from the bottom of the log.
     scroll: usize,
@@ -309,7 +309,7 @@ impl App {
             Ok(l) => l,
             Err(e) => return self.hint(format!("cannot read the download list: {e:#}")),
         };
-        let now = Instant::now();
+        let now = std::time::SystemTime::now();
         let mut items: Vec<Item> = list
             .downloads
             .into_iter()
@@ -326,20 +326,24 @@ impl App {
                 }
                 let status = self.lib.effective(&entry);
                 let elsewhere = status == Status::Downloading;
+                let saved = if status == Status::Done {
+                    None
+                } else {
+                    entry.saved_progress()
+                };
                 let bytes = if status == Status::Done {
                     entry.total
                 } else {
-                    entry.saved_bytes()
+                    saved.map(|(b, _)| b)
                 };
                 let mut speed = 0.0;
-                if elsewhere && let Some(b) = bytes {
-                    if let Some((prev, at)) = self.seen.get(&id) {
-                        let secs = now.duration_since(*at).as_secs_f64();
-                        if secs > 0.0 && b >= *prev {
-                            speed = (b - prev) as f64 / secs;
-                        }
+                match saved {
+                    Some((b, at)) if elsewhere => {
+                        speed = self.seen.entry(id).or_default().update(b, at, now);
                     }
-                    self.seen.insert(id, (b, now));
+                    _ => {
+                        self.seen.remove(&id);
+                    }
                 }
                 Item {
                     entry,
