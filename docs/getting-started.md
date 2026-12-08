@@ -87,7 +87,7 @@ above it. The downloads in progress sit in a live panel just above the prompt.
 
 ```text
 ╭────────────────────────────────────────────────╮
-│ ✻ Welcome to rdm  v0.2.3                       │
+│ ✻ Welcome to rdm  v0.2.4                       │
 │                                                │
 │ Paste a link and press Enter to download it.   │
 │ Type / for commands, /help for keys.           │

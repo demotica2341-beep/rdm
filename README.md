@@ -28,7 +28,7 @@ downloads to it.
 
 ```text
 ╭────────────────────────────────────────────────────────╮
-│ ✻ Welcome to rdm  v0.2.3                               │
+│ ✻ Welcome to rdm  v0.2.4                               │
 │                                                        │
 │ Paste a link and press Enter to download it.           │
 │ Type / for commands, /help for keys.                   │

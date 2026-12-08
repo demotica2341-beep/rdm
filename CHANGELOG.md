@@ -4,6 +4,10 @@ Notable changes to rdm. Versions follow [semantic versioning](https://semver.org
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.2.4 - 2026-12-08
+
 ### Fixed
 
 - With a speed limit set, the speed shown jumped between the limit and
