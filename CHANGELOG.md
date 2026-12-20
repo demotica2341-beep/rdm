@@ -6,6 +6,26 @@ Notable changes to rdm. Versions follow [semantic versioning](https://semver.org
 
 Nothing yet.
 
+## 0.2.5 - 2026-12-20
+
+### Added
+
+- Automatic updates: `/update auto on` in the download manager makes rdm
+  install a newer version by itself when its daily look finds one. Off
+  unless turned on (`"autoUpdate"` in `prefs.json`).
+- The browser connector (`rdm-host`) does the daily look too, so updates
+  arrive for people who mostly use the browser.
+- Updates replace the installed extension folders as well. Releases carry
+  `rdm-extension.zip` and `rdm-extension-firefox.zip`, checked against
+  `SHA256SUMS.txt` like the programs. An extension loaded with *Load
+  unpacked* reloads itself with the new files once no download is running.
+
+### Changed
+
+- `/update` in the download manager installs the newer version instead of
+  only reporting it.
+- The update code moved into `rdm-library`, shared by `rdm` and `rdm-host`.
+
 ## 0.2.4 - 2026-12-08
 
 ### Fixed

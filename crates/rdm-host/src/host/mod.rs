@@ -41,6 +41,9 @@ pub struct HostEnv {
     pub config_path: Option<PathBuf>,
     pub pick_folder: FolderPicker,
     pub open_tui: TuiLauncher,
+    /// This program, for the daily look for a newer rdm (which installs it
+    /// when automatic updates are on). `None` never looks.
+    pub update_exe: Option<PathBuf>,
 }
 
 impl HostEnv {
@@ -59,6 +62,7 @@ impl HostEnv {
             config_path: config::path(),
             pick_folder: system::folder_picker(parent_window),
             open_tui: system::tui_launcher(),
+            update_exe: std::env::current_exe().ok(),
         }
     }
 }
@@ -225,6 +229,7 @@ where
         tasks: JoinSet::new(),
         picking: Arc::default(),
     };
+    s.update_daily();
     let mut poll = tokio::time::interval(CONTROL_POLL);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -323,6 +328,30 @@ impl Session {
                 },
             });
         }
+    }
+
+    /// Looks for a newer rdm once a day, in the background, and installs it
+    /// if automatic updates are on. This session keeps running the old
+    /// program; the extension is told, so it can reload itself (and start
+    /// the new rdm-host) when no download is running.
+    fn update_daily(&self) {
+        let (Some(exe), Some(lib)) = (self.env.update_exe.clone(), self.env.library.clone()) else {
+            return;
+        };
+        let out = self.out.clone();
+        tokio::spawn(async move {
+            match rdm_library::update::daily(&lib, &exe, &mut |line| tracing::info!("{line}")).await {
+                Ok(Some(rdm_library::update::Outcome::Installed { version, installed })) => {
+                    tracing::info!(%version, "installed a newer rdm");
+                    let _ = out.send(Outgoing::Updated {
+                        version,
+                        extension: !installed.extensions.is_empty(),
+                    });
+                }
+                Ok(other) => tracing::debug!(?other, "update look"),
+                Err(e) => tracing::warn!(error = %format!("{e:#}"), "couldn't update rdm"),
+            }
+        });
     }
 
     fn handle(&mut self, msg: Incoming) {

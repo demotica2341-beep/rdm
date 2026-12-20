@@ -28,7 +28,7 @@ downloads to it.
 
 ```text
 ╭────────────────────────────────────────────────────────╮
-│ ✻ Welcome to rdm  v0.2.4                               │
+│ ✻ Welcome to rdm  v0.2.5                               │
 │                                                        │
 │ Paste a link and press Enter to download it.           │
 │ Type / for commands, /help for keys.                   │
@@ -116,7 +116,9 @@ downloads to it.
 
 **Easy to keep up to date**
 - One-step install on Windows with no admin rights and no Rust needed.
-- `rdm update` installs the latest release after checking its SHA-256 sums.
+- `rdm update` installs the latest release after checking its SHA-256 sums,
+  and `/update auto on` makes updates install by themselves, extension
+  included.
 
 ## Install
 
@@ -183,7 +185,8 @@ Paste a link and press Enter. Type `/` for commands or `/help` for keys:
 | `/limit 3 2M` | Change download #3's speed now |
 | `/link 3 <new link>` | Continue #3 with a fresh link |
 | `/max 2` | Run two at a time; the rest queue |
-| `/list`, `/delete 3`, `/dir`, `/update` | List, delete, set the folder, update rdm |
+| `/list`, `/delete 3`, `/dir` | List, delete, set the folder |
+| `/update`, `/update auto on` | Update rdm now, or let it update itself |
 
 ### Use it from the browser
 

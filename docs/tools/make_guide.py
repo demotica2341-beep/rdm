@@ -164,7 +164,7 @@ p("User Guide", ParagraphStyle("t2", fontName="UI-B", fontSize=24, leading=30, t
 p("Fast, resumable, segmented downloads from the command line and the browser",
   ParagraphStyle("t3", fontName="UI", fontSize=13, leading=18, textColor=MUTED, spaceAfter=30))
 cover_rows = [
-    ["Version", "0.2.4"],
+    ["Version", "0.2.5"],
     ["Platform", "Windows 10/11 (Linux also supported)"],
     ["Programs", f"{c('rdm.exe')}, {c('rdm-host.exe')}, {c('rdm-testserver.exe')}, browser extension"],
     ["Browsers", "Chrome, Edge, Brave, Chromium, Firefox"],
@@ -379,7 +379,7 @@ p(f"Run {c('rdm')} on its own, without a link, to open the download manager. It 
   "a live panel just above the prompt.")
 code(r"""
 +------------------------------------------------+
-| * Welcome to rdm  v0.2.4                       |
+| * Welcome to rdm  v0.2.5                       |
 |                                                |
 | Paste a link and press Enter to download it.   |
 | Type / for commands, /help for keys.           |
@@ -428,7 +428,8 @@ table(["Command", "What it does"], [
     [c("/limit <#> <rate|off>"), f"Change the speed of one download right now, e.g. {c('/limit 3 2M')}"],
     [c("/max [n|off]"), "How many downloads run at once (3 unless you change it). The rest wait their turn"],
     [c("/clipboard [on|off]"), f"Offer links you copy. {c('off')} stops rdm looking at the clipboard"],
-    [c("/update"), "Check for a newer rdm"],
+    [c("/update"), "Install a newer rdm now"],
+    [c("/update auto on"), "Install updates by themselves (off unless you turn it on)"],
     [c("/connections [n]"), "Show or set connections for new downloads"],
     [c("/clear"), "Clear the log (the rdm header stays)"],
     [c("/help"), "Show the commands and keys"],
@@ -515,7 +516,7 @@ bullets([
     f"Add-on</b>, and choose {c('manifest.json')} in the {c('extension-firefox')} folder the installer names. "
     "Firefox keeps an unsigned add-on only until it closes, so load it again next time.",
 ])
-p(f"The toolbar popup then shows something like {c(r'engine 0.2.4 · saving to C:\Users\you\Downloads')}. "
+p(f"The toolbar popup then shows something like {c(r'engine 0.2.5 · saving to C:\Users\you\Downloads')}. "
   "If it says <b>engine not connected</b>, click <b>Open setup</b> in the popup, or see section 10.")
 
 # ---------------------------------------------------------------- 7
@@ -652,11 +653,15 @@ H1("11. Other commands")
 H2("rdm update")
 table(["Command", "What it does"], [
     [c("rdm update"), "Downloads the latest release, checks it against the release's SHA-256 sums, and replaces "
-                      "rdm and rdm-host where they are installed"],
+                      "rdm, rdm-host and the installed extension folders"],
     [c("rdm update --check"), "Only says whether a newer version exists"],
 ], [75, 95])
-p("The download manager also looks for a newer version once a day and says so. The browser extension "
-  "updates separately. An rdm built from source is not replaced; update the source and run install.cmd.")
+p("Once a day the download manager, or the browser connector when the browser starts it, looks for a newer "
+  "version. By default the manager says so and /update installs it. With /update auto on, the newer version "
+  "installs by itself; running programs carry on with the old version until they next start, and downloads are "
+  "not interrupted. The extension folder is updated too, and an extension loaded with Load unpacked reloads "
+  "itself with the new files once no download is running. An rdm built from source is not replaced; update the "
+  "source and run install.cmd.")
 H2("rdm-host.exe")
 table(["Command", "What it does"], [
     [c("rdm-host.exe install"), "Registers the connector for Chrome, Edge, Brave and Chromium"],

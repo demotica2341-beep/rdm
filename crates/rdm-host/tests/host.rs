@@ -54,6 +54,7 @@ impl World {
                 *launches.lock().unwrap() += 1;
                 Ok(())
             }),
+            update_exe: None,
         }
     }
 }

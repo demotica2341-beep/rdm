@@ -776,32 +776,74 @@ async fn a_copied_link_is_offered_and_tab_takes_it() {
 
 #[tokio::test]
 async fn a_newer_version_is_announced_and_failures_stay_quiet() {
+    use rdm_library::update::{Installed, Outcome};
     let mut s = setup(&[]);
     // An automatic look that fails, or finds nothing, says nothing.
     s.app
         .on_msg(Msg::Update(App::update_answer(false, Err("offline".into()))));
-    s.app.on_msg(Msg::Update(App::update_answer(false, Ok(None))));
+    s.app
+        .on_msg(Msg::Update(App::update_answer(false, Ok(Outcome::UpToDate))));
     let out = screen(&mut s.app, 120, 30);
     assert!(
         !out.contains("offline") && !out.contains("latest version"),
         "{out}"
     );
 
+    // Found but not installed: says how to install it.
+    let available = Outcome::Available {
+        version: "9.9.9".into(),
+        from_source: false,
+    };
     s.app
-        .on_msg(Msg::Update(App::update_answer(false, Ok(Some("9.9.9".into())))));
+        .on_msg(Msg::Update(App::update_answer(false, Ok(available))));
     let out = screen(&mut s.app, 120, 30);
     assert!(
-        out.contains("rdm 9.9.9 is available") && out.contains("rdm update"),
+        out.contains("rdm 9.9.9 is available") && out.contains("/update auto on"),
+        "{out}"
+    );
+
+    // Installed: says so, and that the extension follows.
+    let installed = Outcome::Installed {
+        version: "9.9.9".into(),
+        installed: Installed {
+            programs: vec![],
+            extensions: vec!["ext".into()],
+        },
+    };
+    s.app
+        .on_msg(Msg::Update(App::update_answer(false, Ok(installed))));
+    let out = screen(&mut s.app, 120, 30);
+    assert!(
+        out.contains("rdm 9.9.9 installed")
+            && out.contains("Restart rdm")
+            && out.contains("extension reloads"),
         "{out}"
     );
 
     // Asked for: it answers either way.
-    s.app.on_msg(Msg::Update(App::update_answer(true, Ok(None))));
+    s.app
+        .on_msg(Msg::Update(App::update_answer(true, Ok(Outcome::UpToDate))));
     s.app
         .on_msg(Msg::Update(App::update_answer(true, Err("offline".into()))));
     let out = screen(&mut s.app, 120, 40);
     assert!(
-        out.contains("is the latest version") && out.contains("Couldn't check for updates: offline"),
+        out.contains("is the latest version") && out.contains("Couldn't update rdm: offline"),
         "{out}"
     );
+}
+
+#[tokio::test]
+async fn automatic_updates_are_off_until_turned_on() {
+    let mut s = setup(&[]);
+    send(&mut s.app, "/update auto");
+    assert!(screen(&mut s.app, 120, 30).contains("waits for /update"));
+    send(&mut s.app, "/update auto on");
+    assert!(screen(&mut s.app, 120, 30).contains("installs updates by itself"));
+    assert_eq!(s.app.lib.prefs().auto_update, Some(true));
+    // With it on, a failed automatic install is reported.
+    s.app
+        .on_msg(Msg::Update(App::update_answer(false, Err("disk full".into()))));
+    assert!(screen(&mut s.app, 120, 30).contains("Couldn't install a newer rdm: disk full"));
+    send(&mut s.app, "/update auto off");
+    assert_eq!(s.app.lib.prefs().auto_update, Some(false));
 }

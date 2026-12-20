@@ -8,6 +8,7 @@
 
 import { RecentPosts } from "./posts.js";
 import { PRESETS, speedLabel } from "./speeds.js";
+import { shouldReload } from "./update.js";
 
 const HOST = "com.rdm.host";
 const ACTIVE = new Set(["queued", "downloading", "starting"]);
@@ -38,6 +39,28 @@ function updateJobs(fn) {
     updateBadge(jobs);
   }).catch((e) => console.error("rdm: storage", e));
   return chain;
+}
+
+// The version rdm reported, once it is newer than this extension: the
+// folder this extension loads from may hold the new files (see update.js).
+let reloadTarget = null;
+
+async function maybeReload() {
+  if (!reloadTarget) return;
+  const self = await chrome.management?.getSelf?.().catch(() => null);
+  const { reloadedFor, jobs = {} } = await chrome.storage.local.get(["reloadedFor", "jobs"]);
+  const active = Object.values(jobs).filter((j) => ACTIVE.has(j.status)).length;
+  const reload = shouldReload({
+    target: reloadTarget,
+    ownVersion: chrome.runtime.getManifest().version,
+    installType: self?.installType,
+    reloadedFor,
+    active,
+  });
+  if (!reload) return;
+  await chrome.storage.local.set({ reloadedFor: reloadTarget });
+  console.info(`rdm: reloading to pick up extension ${reloadTarget}`);
+  chrome.runtime.reload();
 }
 
 function patch(id, fields) {
@@ -119,6 +142,16 @@ function onHostMessage(m) {
       lastError = null;
       retryMs = 2000;
       publishStatus();
+      reloadTarget = m.version;
+      maybeReload();
+      break;
+    case "updated":
+      // rdm installed a newer version. Reloading picks up the new
+      // extension files and starts the new rdm-host.
+      if (m.extension) {
+        reloadTarget = m.version;
+        maybeReload();
+      }
       break;
     case "folders":
       if (hostInfo) {
@@ -164,16 +197,16 @@ function onHostMessage(m) {
       });
       break;
     case "paused":
-      patch(id, { status: "paused", downloaded: m.downloaded, speed: 0, connections: 0 });
+      patch(id, { status: "paused", downloaded: m.downloaded, speed: 0, connections: 0 }).then(maybeReload);
       break;
     case "finished":
-      patch(id, { status: "done", path: m.path, downloaded: m.bytes, total: m.bytes, speed: 0 });
+      patch(id, { status: "done", path: m.path, downloaded: m.bytes, total: m.bytes, speed: 0 }).then(maybeReload);
       break;
     case "failed":
-      patch(id, { status: "failed", error: m.error, speed: 0, connections: 0 });
+      patch(id, { status: "failed", error: m.error, speed: 0, connections: 0 }).then(maybeReload);
       break;
     case "cancelled":
-      updateJobs((jobs) => delete jobs[id]);
+      updateJobs((jobs) => delete jobs[id]).then(maybeReload);
       break;
     case "error":
       console.warn("rdm host:", m.message, id ? `(${id})` : "");

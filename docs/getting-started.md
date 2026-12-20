@@ -87,7 +87,7 @@ above it. The downloads in progress sit in a live panel just above the prompt.
 
 ```text
 ╭────────────────────────────────────────────────╮
-│ ✻ Welcome to rdm  v0.2.4                       │
+│ ✻ Welcome to rdm  v0.2.5                       │
 │                                                │
 │ Paste a link and press Enter to download it.   │
 │ Type / for commands, /help for keys.           │
@@ -143,7 +143,8 @@ running pauses that one.
 | `/limit <#> <rate\|off>` | Change the speed of one download right now, e.g. `/limit 3 2M` |
 | `/max [n\|off]` | How many downloads run at once (3 unless you change it). The rest wait their turn |
 | `/clipboard [on\|off]` | Offer links you copy. `off` stops rdm looking at the clipboard |
-| `/update` | Check for a newer rdm |
+| `/update` | Install a newer rdm now |
+| `/update auto on` | Install updates by themselves (off unless you turn it on) |
 | `/connections [n]` | Show or set connections for new downloads |
 | `/clear` | Clear the log (the rdm header stays) |
 | `/help` | Show the commands and keys |

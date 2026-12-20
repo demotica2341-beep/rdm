@@ -1,62 +1,109 @@
-//! "A newer rdm is available" in the manager.
+//! Updates in the manager: a daily look for a newer rdm, which installs it
+//! when automatic updates are on (`/update auto on`), and `/update`, which
+//! installs it now.
 
 use super::{App, Msg};
 use crate::library;
-
-/// One day between automatic looks.
-const EVERY: u64 = 24 * 60 * 60;
+use rdm_library::update::{self, CURRENT, Outcome};
 
 /// The answer to a look for a newer version.
 pub(super) struct Check {
     /// The user asked (`/update`), so say something whatever the answer.
     manual: bool,
-    /// The newer version, or `None` when this one is the latest.
-    result: Result<Option<String>, String>,
+    result: Result<Outcome, String>,
 }
 
 impl App {
     /// Looks for a newer release in the background. Automatic looks happen
     /// at most once a day and can be turned off (`"updates": false` in
-    /// prefs.json); `/update` always looks.
+    /// prefs.json); they install what they find only if automatic updates
+    /// are on. `/update` always looks, and installs.
     pub(super) fn check_for_update(&mut self, manual: bool) {
         let now = library::now();
-        if !manual {
-            let recently = self
-                .prefs
-                .update_checked
-                .is_some_and(|t| now.saturating_sub(t) < EVERY);
-            if self.prefs.updates == Some(false) || recently {
-                return;
-            }
+        if !manual && !update::check_due(&self.prefs, now) {
+            return;
         }
         self.prefs.update_checked = Some(now);
-        let _ = self.lib.save_prefs(&self.prefs);
+        self.save_prefs();
         if manual {
             self.info("Looking for a newer rdm…", &[]);
         }
+        let install_it = manual || update::auto_on(&self.prefs);
         let tx = self.tx.clone();
         tokio::spawn(async move {
-            let result = crate::update::newer_version().await.map_err(|e| format!("{e:#}"));
+            let result = match std::env::current_exe() {
+                Ok(exe) => update::check(&exe, install_it, &mut |_| {})
+                    .await
+                    .map_err(|e| format!("{e:#}")),
+                Err(e) => Err(format!("finding this program: {e}")),
+            };
             let _ = tx.send(Msg::Update(Check { manual, result }));
         });
     }
 
     pub(super) fn on_update(&mut self, c: Check) {
-        let current = env!("CARGO_PKG_VERSION");
+        let auto = update::auto_on(&self.prefs);
         match c.result {
-            Ok(Some(v)) => self.info(
-                format!("rdm {v} is available (this is {current})"),
-                &["Close this window and run: rdm update".into()],
+            Ok(Outcome::Installed { version, installed }) => {
+                let mut notes = vec!["Restart rdm to use it. Downloads running now carry on.".to_owned()];
+                if !installed.extensions.is_empty() {
+                    notes.push("The browser extension reloads itself with the new files when idle.".into());
+                }
+                self.ok(
+                    format!("rdm {version} installed (this window is still {CURRENT})"),
+                    &notes,
+                );
+            }
+            Ok(Outcome::Available {
+                version,
+                from_source: true,
+            }) => self.info(
+                format!("rdm {version} is available (this is {CURRENT})"),
+                &["This rdm was built from source: update the source and run install.cmd.".into()],
             ),
-            Ok(None) if c.manual => self.ok(format!("rdm {current} is the latest version"), &[]),
-            Err(e) if c.manual => self.error(format!("Couldn't check for updates: {e}"), &[]),
-            // An automatic look that failed or found nothing stays quiet.
+            Ok(Outcome::Available { version, .. }) => self.info(
+                format!("rdm {version} is available (this is {CURRENT})"),
+                &["Type /update to install it, or /update auto on to install updates by themselves.".into()],
+            ),
+            Ok(Outcome::UpToDate) if c.manual => self.ok(format!("rdm {CURRENT} is the latest version"), &[]),
+            Err(e) if c.manual => self.error(format!("Couldn't update rdm: {e}"), &[]),
+            // An automatic install the user turned on says why it failed.
+            Err(e) if auto => self.error(format!("Couldn't install a newer rdm: {e}"), &[]),
+            // Otherwise an automatic look that failed or found nothing
+            // stays quiet.
             _ => {}
         }
     }
 
+    /// `/update auto [on|off]`.
+    pub(super) fn set_auto_update(&mut self, on: Option<bool>) {
+        if let Some(on) = on {
+            self.prefs.auto_update = Some(on);
+            if on {
+                // Looks must be on for updates to be found.
+                self.prefs.updates = None;
+            }
+            self.save_prefs();
+        }
+        if update::auto_on(&self.prefs) {
+            self.info(
+                "rdm installs updates by itself",
+                &[
+                    "It looks once a day, here and in the browser connector, and installs what it finds."
+                        .into(),
+                    "/update auto off goes back to asking first.".into(),
+                ],
+            );
+        } else {
+            self.info(
+                "rdm tells you about updates and waits for /update",
+                &["/update auto on installs them by themselves.".into()],
+            );
+        }
+    }
+
     #[cfg(test)]
-    pub(super) fn update_answer(manual: bool, result: Result<Option<String>, String>) -> Check {
+    pub(super) fn update_answer(manual: bool, result: Result<Outcome, String>) -> Check {
         Check { manual, result }
     }
 }

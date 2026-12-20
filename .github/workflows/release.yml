@@ -87,6 +87,10 @@ jobs:
           rm "$dir/extension/manifest.firefox.json"
           cp docs/rdm-user-guide.pdf docs/getting-started.md docs/commands.md docs/examples.md "$dir/docs"
           tar czf "$dir.tar.gz" "$dir"
+          # The extension folders as zips (manifest.json at the top), which
+          # `rdm update` unpacks over the installed copies.
+          (cd "$dir/extension" && zip -qr "$GITHUB_WORKSPACE/rdm-extension.zip" .)
+          (cd "$dir/extension-firefox" && zip -qr "$GITHUB_WORKSPACE/rdm-extension-firefox.zip" .)
           # The programs on their own, under fixed names, for `rdm update`.
           cp target/release/rdm rdm-linux-x64
           cp target/release/rdm-host rdm-host-linux-x64
@@ -101,6 +105,8 @@ jobs:
             rdm-host-windows-x64.exe
             rdm-linux-x64
             rdm-host-linux-x64
+            rdm-extension.zip
+            rdm-extension-firefox.zip
           if-no-files-found: error
 
   release:

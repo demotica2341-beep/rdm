@@ -84,6 +84,10 @@ impl App {
                 self.set_clipboard(on);
                 Ok(())
             }
+            Command::AutoUpdate(on) => {
+                self.set_auto_update(on);
+                Ok(())
+            }
             Command::Update => {
                 self.check_for_update(true);
                 Ok(())

@@ -104,6 +104,13 @@ pub enum Outgoing {
         /// The download's speed limit, bytes per second, or `null`.
         rate_limit: Option<u64>,
     },
+    /// A newer rdm was installed. This host keeps running the old program
+    /// until the browser starts it again; `extension` says whether the
+    /// extension's folder was updated too.
+    Updated {
+        version: String,
+        extension: bool,
+    },
     /// The speed limit of a download changed.
     Limit {
         id: String,

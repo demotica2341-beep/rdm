@@ -22,6 +22,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
+
+pub mod update;
 use serde::{Deserialize, Serialize};
 
 const VERSION: u32 = 1;
@@ -388,6 +390,9 @@ pub struct Prefs {
     pub updates: Option<bool>,
     /// When that was last done (Unix seconds), to do it once a day.
     pub update_checked: Option<u64>,
+    /// Install a newer rdm found by that look, without asking. Off unless
+    /// turned on (`/update auto on`).
+    pub auto_update: Option<bool>,
 }
 
 /// A request to the process that is running a download, from another rdm

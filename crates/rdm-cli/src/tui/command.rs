@@ -98,8 +98,8 @@ pub const COMMANDS: &[Spec] = &[
     },
     Spec {
         name: "/update",
-        args: "",
-        about: "Check for a newer version of rdm",
+        args: "[auto on|off]",
+        about: "Install a newer rdm now, or turn automatic updates on or off",
         aliases: &[],
     },
     Spec {
@@ -157,7 +157,10 @@ pub enum Command {
     },
     Max(Option<String>),
     Clipboard(Option<bool>),
+    /// `/update`: install a newer version now.
     Update,
+    /// `/update auto [on|off]`.
+    AutoUpdate(Option<bool>),
     Connections(Option<String>),
     Clear,
     Help,
@@ -302,7 +305,16 @@ pub fn parse(line: &str) -> Result<Command, String> {
             "off" | "no" => Ok(Command::Clipboard(Some(false))),
             _ => Err(usage()),
         },
-        "/update" => no_args(Command::Update),
+        "/update" => {
+            let words: Vec<String> = rest.split_whitespace().map(str::to_ascii_lowercase).collect();
+            match words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+                [] => Ok(Command::Update),
+                ["auto"] => Ok(Command::AutoUpdate(None)),
+                ["auto", "on" | "yes"] => Ok(Command::AutoUpdate(Some(true))),
+                ["auto", "off" | "no"] => Ok(Command::AutoUpdate(Some(false))),
+                _ => Err(usage()),
+            }
+        }
         "/connections" => Ok(Command::Connections(opt())),
         "/clear" => no_args(Command::Clear),
         "/help" => Ok(Command::Help),
@@ -397,6 +409,11 @@ mod tests {
         assert_eq!(parse("/clipboard off"), Ok(Command::Clipboard(Some(false))));
         assert!(parse("/clipboard maybe").is_err());
         assert_eq!(parse("/update"), Ok(Command::Update));
+        assert_eq!(parse("/update auto"), Ok(Command::AutoUpdate(None)));
+        assert_eq!(parse("/update auto on"), Ok(Command::AutoUpdate(Some(true))));
+        assert_eq!(parse("/update AUTO off"), Ok(Command::AutoUpdate(Some(false))));
+        assert!(parse("/update auto maybe").is_err());
+        assert!(parse("/update now").is_err());
         assert_eq!(parse("/dir"), Ok(Command::Dir(None)));
         assert_eq!(parse("/exit"), Ok(Command::Quit));
         assert!(parse("/nope").is_err());

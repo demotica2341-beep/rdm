@@ -95,7 +95,8 @@ download it (optionally followed by a folder), or type a command:
 | `/limit <#> <rate\|off>` | `/speed` | Change the speed of one download now, even while it runs |
 | `/max [n\|off]` | | Show or set how many downloads run at once (default 3). The rest wait in a queue |
 | `/clipboard [on\|off]` | | Offer download links you copy (on by default). `off` stops rdm reading the clipboard |
-| `/update` | | Check for a newer version of rdm |
+| `/update` | | Install a newer rdm now |
+| `/update auto [on\|off]` | | Show, or turn on or off, installing updates by themselves |
 | `/connections [n]` | `/conn` | Show or set connections for new downloads (1 to 64) |
 | `/clear` | `/cls` | Clear the log (the rdm header stays) |
 | `/help` | `/h`, `/?` | Show commands and keys |
@@ -140,13 +141,28 @@ browser when it is open, because only the browser has the login cookies
 
 | Command | Does |
 | --- | --- |
-| `rdm update` | Download the latest release, check it against the release's SHA-256 sums, and replace `rdm` and `rdm-host` where they are installed. |
+| `rdm update` | Download the latest release, check it against the release's SHA-256 sums, and replace `rdm`, `rdm-host` and the installed extension folders. |
 | `rdm update --check` | Only say whether a newer version exists. |
 
-The manager looks for a newer version once a day and says so in the log; set
-`"updates": false` in `prefs.json` to turn that off. An rdm built from source
-(`target\release`) isn't replaced: update the source and run `install.cmd`.
-The browser extension updates separately.
+Once a day the download manager, or the browser connector (`rdm-host`)
+when the browser starts it, looks for a newer version.
+
+- **Automatic updates off** (the default): the manager says a newer version
+  is available; `/update` installs it.
+- **Automatic updates on** (`/update auto on`, or `"autoUpdate": true` in
+  `prefs.json`): the newer version is installed straight away. The programs
+  that are running carry on with the old version until they are next
+  started; downloads are not interrupted.
+
+An update also replaces the extension folders the installer keeps
+(`%LOCALAPPDATA%\rdm\extension` and `extension-firefox`). An extension
+loaded from there with *Load unpacked* then reloads itself with the new
+files, once no download is running, which also starts the new `rdm-host`.
+A copy from a browser store updates through the store instead.
+
+Set `"updates": false` in `prefs.json` to stop the daily look. An rdm built
+from source (`target\release`) isn't replaced: update the source and run
+`install.cmd`.
 
 ### Download list
 
