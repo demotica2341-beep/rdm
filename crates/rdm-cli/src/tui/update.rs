@@ -23,8 +23,7 @@ impl App {
         if !manual && !update::check_due(&self.prefs, now) {
             return;
         }
-        self.prefs.update_checked = Some(now);
-        self.save_prefs();
+        self.change_prefs(|p| p.update_checked = Some(now));
         if manual {
             self.info("Looking for a newer rdm…", &[]);
         }
@@ -43,6 +42,9 @@ impl App {
 
     pub(super) fn on_update(&mut self, c: Check) {
         let auto = update::auto_on(&self.prefs);
+        if let Ok(found) = &c.result {
+            self.change_prefs(|p| update::remember(p, found));
+        }
         match c.result {
             Ok(Outcome::Installed { version, installed }) => {
                 let mut notes = vec!["Restart rdm to use it. Downloads running now carry on.".to_owned()];
@@ -78,12 +80,13 @@ impl App {
     /// `/update auto [on|off]`.
     pub(super) fn set_auto_update(&mut self, on: Option<bool>) {
         if let Some(on) = on {
-            self.prefs.auto_update = Some(on);
-            if on {
-                // Looks must be on for updates to be found.
-                self.prefs.updates = None;
-            }
-            self.save_prefs();
+            self.change_prefs(|p| {
+                p.auto_update = Some(on);
+                if on {
+                    // Looks must be on for updates to be found.
+                    p.updates = None;
+                }
+            });
         }
         if update::auto_on(&self.prefs) {
             self.info(

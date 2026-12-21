@@ -108,6 +108,8 @@ pub(crate) enum Pick {
 }
 
 pub(crate) struct Options {
+    /// Most connections this job may use.
+    pub max_connections: usize,
     pub stall_timeout: Duration,
     pub write_buffer: usize,
     pub min_split: u64,
@@ -130,7 +132,8 @@ pub(crate) struct Ctx {
     pub stop: CancellationToken,
     pub events: Option<EventSender>,
     /// Limits shared with other jobs (the downloader's global limit).
-    pub limiters: Vec<Arc<DefaultDirectRateLimiter>>,
+    /// The limit shared by every job of the downloader.
+    pub global: Arc<RateSlot>,
     /// This job's own limit, changeable through [`crate::JobControl`].
     pub rate: Arc<RateSlot>,
     pub host_sem: Arc<Semaphore>,
@@ -486,7 +489,15 @@ async fn stream_segment(ctx: &Ctx, i: usize, resp: reqwest::Response, from: u64)
             let s = &t.segs[i];
             (chunk.len() as u64).min(s.end - s.claimed) as usize
         };
-        throttle(&ctx.limiters, &ctx.rate, want).await;
+        // Stopping must not wait for a slow limit.
+        tokio::select! {
+            biased;
+            _ = ctx.stop.cancelled() => {
+                flush(ctx, i, &mut buf, &mut buf_off).await?;
+                return Err(Error::Cancelled);
+            }
+            _ = throttle(&ctx.global, &ctx.rate, want) => {}
+        }
         // Another worker may have taken over the tail of this segment while
         // we waited, so check the end again before claiming.
         let (take, reached_end, restart) = {
@@ -549,7 +560,8 @@ async fn flush(ctx: &Ctx, i: usize, buf: &mut Vec<u8>, off: &mut u64) -> Result<
 /// this large, so a single request can always be satisfied.
 const LIMIT_STEP: u32 = 16 * 1024;
 
-/// A job's own speed limit, which can be changed while the job runs.
+/// A speed limit, of one job or shared by all, which can be changed while
+/// downloads run.
 ///
 /// Workers ask the slot for the current limiter before every small step, so
 /// a new limit takes effect within one step and no connection is dropped.
@@ -565,31 +577,24 @@ impl RateSlot {
     fn get(&self) -> Option<Arc<DefaultDirectRateLimiter>> {
         self.0.read().expect("rate lock").clone()
     }
-}
 
-/// Waits until the shared limiters and the job's own limit allow `n` more
-/// bytes.
-pub(crate) async fn throttle(limiters: &[Arc<DefaultDirectRateLimiter>], rate: &RateSlot, n: usize) {
-    for lim in limiters {
+    async fn wait(&self, n: usize) {
         let mut left = n as u32;
         while left > 0 {
             let step = left.min(LIMIT_STEP);
+            // Looked up for every step: the limit may have just changed.
+            let Some(lim) = self.get() else { return };
             let _ = lim.until_n_ready(NonZeroU32::new(step).expect("nonzero")).await;
             left -= step;
         }
     }
-    let mut left = n as u32;
-    while left > 0 {
-        let step = left.min(LIMIT_STEP);
-        // Looked up for every step: the limit may have just changed.
-        match rate.get() {
-            Some(lim) => {
-                let _ = lim.until_n_ready(NonZeroU32::new(step).expect("nonzero")).await;
-            }
-            None => return,
-        }
-        left -= step;
-    }
+}
+
+/// Waits until the shared limit and the job's own limit allow `n` more
+/// bytes.
+pub(crate) async fn throttle(global: &RateSlot, rate: &RateSlot, n: usize) {
+    global.wait(n).await;
+    rate.wait(n).await;
 }
 
 /// A token bucket in bytes per second.

@@ -1,6 +1,9 @@
 [package]
 name = "rdm-testserver"
-version = "0.2.5"
+description = "A mock download server whose misbehavior tests can script."
+version = "0.3.0"
+license.workspace = true
+repository.workspace = true
 edition = "2024"
 
 [dependencies]

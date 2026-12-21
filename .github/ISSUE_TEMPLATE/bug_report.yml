@@ -1,0 +1,50 @@
+name: Bug report
+description: Something doesn't work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting this. For a **security problem**, don't open an issue: see [SECURITY.md](https://github.com/demotica2341-beep/rdm/blob/master/SECURITY.md).
+
+        Remove anything after `?` in links before posting. It can work like a password.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you ran or clicked, what happened, and what you expected.
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where?
+      multiple: true
+      options:
+        - Command line (rdm <link>)
+        - Download manager (rdm)
+        - Background service (rdm daemon)
+        - Browser extension
+        - Installing or updating
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: rdm version
+      description: The output of `rdm --version`.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System and browser
+      placeholder: Windows 11, Chrome 140
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Output
+      description: For a failed download, the output of the same command with `-vv`.
+      render: text

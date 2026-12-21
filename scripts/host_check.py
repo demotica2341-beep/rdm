@@ -14,7 +14,7 @@ json.dump({"downloadDir": dl, "allowPrivate": True}, open(cfg, "w"))
 srv = subprocess.Popen([os.path.join(rel, "rdm-testserver.exe"), "--port", "18755", "--size", "64M", "--throttle", "256K"],
                        stdout=subprocess.PIPE, text=True)
 url = srv.stdout.readline().split()[1]
-env = dict(os.environ, RDM_HOST_CONFIG=cfg, RDM_HOME=home)
+env = dict(os.environ, RDM_NO_NOTIFY="1", RDM_HOST_CONFIG=cfg, RDM_HOME=home)
 host = subprocess.Popen([os.path.join(rel, "rdm-host.exe"), "chrome-extension://pknafknpfgklbjopbclhcoadpjdkpngi/"],
                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
 msgs = queue.Queue()
@@ -65,19 +65,28 @@ lst = json.load(open(os.path.join(home, "downloads.json")))["downloads"]
 check(len(lst) == 1 and lst[0]["source"] == "browser" and lst[0]["fileName"] == "file",
       f"download recorded for the TUI: {[(e['source'], e['fileName'], e['status']) for e in lst]}")
 
-before = set(subprocess.run(["tasklist", "/fi", "imagename eq rdm.exe", "/fo", "csv", "/nh"], capture_output=True, text=True).stdout.split("\n"))
+def windows():
+    """Process ids of rdm windows from this build: no arguments, so not a
+    background service or another check's rdm, nor an installed rdm."""
+    ps = "Get-CimInstance Win32_Process -Filter \"Name='rdm.exe'\" | ForEach-Object { \"$($_.ProcessId)|$($_.ExecutablePath)|$($_.CommandLine)\" }"
+    out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True).stdout
+    exe = os.path.normcase(os.path.join(rel, "rdm.exe"))
+    rows = [l.strip().split("|", 2) for l in out.splitlines() if l.count("|") >= 2]
+    return {pid for pid, path, line in rows
+            if os.path.normcase(path) == exe and os.path.normcase(line.replace('"', "").strip()) == exe}
+
+
+before = windows()
 send({"type": "openTui"})
 m = until(lambda m: m["type"] in ("tuiOpened", "error"))
 check(m and m["type"] == "tuiOpened" and not m["alreadyOpen"], f"openTui answered: {m}")
 time.sleep(2.5)
-after = subprocess.run(["tasklist", "/fi", "imagename eq rdm.exe", "/fo", "csv", "/nh"], capture_output=True, text=True).stdout
-new = [l for l in after.split("\n") if l.strip() and l not in before and "rdm.exe" in l]
+new = windows() - before
 check(len(new) == 1, f"an rdm window started: {new}")
 send({"type": "openTui"})
 m = until(lambda m: m["type"] in ("tuiOpened", "error"))
 check(m and m.get("alreadyOpen") is True, f"second openTui doesn't start another: {m}")
-for l in new:
-    pid = l.split(",")[1].strip('"')
+for pid in new:
     subprocess.run(["taskkill", "/pid", pid, "/f"], capture_output=True)
 
 send({"type": "pause", "id": "v"})

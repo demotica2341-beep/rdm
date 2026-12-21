@@ -16,7 +16,8 @@ pub mod frame;
 pub mod host;
 pub mod install;
 pub mod proto;
+pub mod relay;
 pub mod system;
 
 pub use config::HostConfig;
-pub use host::{HostEnv, serve, serve_with};
+pub use host::{HostEnv, Hub, serve, serve_with};

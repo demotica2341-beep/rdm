@@ -4,16 +4,18 @@ description = "Browser Native Messaging host: hands browser downloads to rdm-cor
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
 anyhow = "1.0.104"
 dirs = "6"
-rdm-core = { version = "0.2.5", path = "../rdm-core" }
-rdm-library = { version = "0.2.5", path = "../rdm-library" }
+getrandom = "0.3"
+rdm-core = { version = "0.3.0", path = "../rdm-core" }
+rdm-library = { version = "0.3.0", path = "../rdm-library" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "sync", "time"] }
-tokio-util = "0.7.20"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "sync", "time", "net"] }
+tokio-util = { version = "0.7.20", features = ["rt"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 

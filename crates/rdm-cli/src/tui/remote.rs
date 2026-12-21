@@ -1,7 +1,7 @@
-//! Downloads the browser extension's host runs: asking it to pause, resume,
-//! delete or change their speed.
+//! Downloads the browser extension's host or the background service runs:
+//! asking it to pause, resume, delete or change their speed.
 //!
-//! The host looks for these requests about twice a second (see
+//! It looks for these requests about twice a second (see
 //! [`crate::library::Control`]) and acts on them the same way as on a click
 //! in the browser popup, so the popup stays in step.
 
@@ -32,13 +32,27 @@ impl App {
             .is_some_and(|i| i.elsewhere && i.entry.source == Source::Browser)
     }
 
-    /// Leaves a request for the browser's host and says so.
-    pub(super) fn ask_browser(&mut self, c: Control, verb: &str) {
+    /// Whether the background service is running this download from the
+    /// queue right now.
+    pub(super) fn in_service(&self, id: u64) -> bool {
+        self.item(id)
+            .is_some_and(|i| i.elsewhere && i.entry.service && i.entry.queue.is_some())
+    }
+
+    /// Whether the program running this download takes requests.
+    pub(super) fn takes_requests(&self, id: u64) -> bool {
+        self.in_browser(id) || self.in_service(id)
+    }
+
+    /// Leaves a request for whichever program runs that download, and says
+    /// so.
+    pub(super) fn ask(&mut self, c: Control, verb: &str) {
         let id = c.id();
         let name = self.name(id);
+        let who = if self.in_service(id) { "service" } else { "browser" };
         match self.lib.send_control(&c) {
-            Ok(_) => self.info(format!("#{id} Asked the browser to {verb} {name}"), &[]),
-            Err(e) => self.error(format!("Couldn't reach the browser's rdm: {e:#}"), &[]),
+            Ok(_) => self.info(format!("#{id} Asked the {who} to {verb} {name}"), &[]),
+            Err(e) => self.error(format!("Couldn't reach the {who}'s rdm: {e:#}"), &[]),
         }
     }
 

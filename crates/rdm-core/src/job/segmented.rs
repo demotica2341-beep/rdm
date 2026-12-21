@@ -28,11 +28,7 @@ pub(super) async fn run_segmented(
                 plan_fixed(total, cfg.min_segment_size.max(1))
             } else {
                 let n = env.req.connections.unwrap_or(cfg.connections);
-                plan(
-                    total,
-                    n.clamp(1, cfg.max_connections.max(1)),
-                    cfg.min_segment_size,
-                )
+                plan(total, n.clamp(1, env.max_connections()), cfg.min_segment_size)
             };
             ranges
                 .into_iter()
@@ -66,7 +62,7 @@ pub(super) async fn run_segmented(
         .req
         .connections
         .unwrap_or(cfg.connections)
-        .clamp(1, cfg.max_connections.max(1));
+        .clamp(1, env.max_connections());
     let ctx = make_ctx(env, probe, sink.clone(), table, connections);
     save(&ctx, &mut state, &sp).await?;
 
@@ -173,7 +169,7 @@ impl Adaptive {
         }
         self.cooldown = self.cooldown.saturating_sub(1);
 
-        let ceiling = cfg.max_connections.min(cfg.per_host_connections).max(1);
+        let ceiling = ctx.opts.max_connections.min(cfg.per_host_connections).max(1);
         let can_grow = target < ceiling
             && ctx
                 .table

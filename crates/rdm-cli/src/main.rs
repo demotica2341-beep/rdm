@@ -11,6 +11,9 @@ use clap::Parser;
 use rdm_core::{Config, Downloader, Error, Event, NetConfig, NetworkPolicy, Request};
 
 pub(crate) use rdm_library as library;
+pub(crate) use rdm_library::rate::parse_rate;
+mod batch;
+mod daemon;
 mod tui;
 mod update;
 
@@ -35,13 +38,36 @@ enum Cmd {
         #[arg(long)]
         check: bool,
     },
+    /// Run downloads in the background, with every window closed.
+    ///
+    /// `rdm daemon` starts the service. The manager and the browser use it
+    /// from then on, until `rdm daemon stop`.
+    Daemon {
+        #[command(subcommand)]
+        action: Option<daemon::DaemonCmd>,
+    },
 }
 
 #[derive(Parser, Debug)]
 #[command(name = "rdm", version)]
 pub(crate) struct Args {
-    /// URL to download (http or https). Omit it to open the download manager.
-    url: Option<String>,
+    /// URLs to download (http or https). Omit them to open the download
+    /// manager.
+    #[arg(value_name = "URL")]
+    urls: Vec<String>,
+
+    /// Also download the links in this file, one a line (`-` reads them
+    /// from standard input). Lines starting with # are skipped.
+    #[arg(short = 'i', long, value_name = "FILE")]
+    input: Option<PathBuf>,
+
+    /// With several links: how many download at once (0 for all).
+    #[arg(short = 'j', long, value_name = "N")]
+    jobs: Option<usize>,
+
+    /// Hand the links to the background service and return at once.
+    #[arg(short = 'b', long)]
+    background: bool,
 
     #[command(subcommand)]
     command: Option<Cmd>,
@@ -115,22 +141,6 @@ pub(crate) struct Args {
     verbose: u8,
 }
 
-fn parse_rate(s: &str) -> Result<NonZeroU32, String> {
-    let s = s.trim();
-    let (num, mult) = match s.chars().last().map(|c| c.to_ascii_uppercase()) {
-        Some('K') => (&s[..s.len() - 1], 1u64 << 10),
-        Some('M') => (&s[..s.len() - 1], 1 << 20),
-        Some('G') => (&s[..s.len() - 1], 1 << 30),
-        _ => (s, 1),
-    };
-    let n: f64 = num.parse().map_err(|_| format!("invalid rate `{s}`"))?;
-    let bytes = (n * mult as f64) as u64;
-    u32::try_from(bytes)
-        .ok()
-        .and_then(NonZeroU32::new)
-        .ok_or_else(|| format!("rate `{s}` must be between 1 byte/s and 4 GiB/s"))
-}
-
 fn human(bytes: f64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut v = bytes;
@@ -175,7 +185,8 @@ async fn main() -> ExitCode {
             .init();
     }
     // The manager needs a terminal; from a script, a missing URL is a mistake.
-    if args.url.is_none()
+    if args.urls.is_empty()
+        && args.input.is_none()
         && args.command.is_none()
         && !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal())
     {
@@ -187,11 +198,15 @@ async fn main() -> ExitCode {
             )
             .exit();
     }
-    let result = match (&args.command, args.url.clone()) {
-        (Some(Cmd::Update { check }), _) => update::run(*check).await,
-        (None, Some(url)) => run(args, url).await,
-        (None, None) => tui::run(args).await.map(|()| ExitCode::SUCCESS),
+    let result = match &args.command {
+        Some(Cmd::Update { check }) => update::run(*check).await,
+        Some(Cmd::Daemon { action }) => daemon::command(action.clone()).await,
+        None if args.urls.is_empty() && args.input.is_none() => {
+            tui::run(args).await.map(|()| ExitCode::SUCCESS)
+        }
+        None => download(args).await,
     };
+    library::notify::flush();
     match result {
         Ok(code) => code,
         Err(e) => {
@@ -229,9 +244,94 @@ pub(crate) fn engine_config(args: &Args) -> Result<Config> {
     })
 }
 
+/// `rdm URL…` and `rdm -i FILE`.
+async fn download(mut args: Args) -> Result<ExitCode> {
+    let mut urls = std::mem::take(&mut args.urls);
+    if let Some(file) = &args.input {
+        urls.extend(batch::read_links(file)?);
+    }
+    let mut seen = std::collections::HashSet::new();
+    urls.retain(|u| seen.insert(u.clone()));
+    if urls.len() == 1 && !args.background {
+        return run(args, urls.remove(0)).await;
+    }
+    let one = urls.len() == 1;
+    if !one && (args.name.is_some() || args.sha256.is_some()) {
+        bail!("--name and --sha256 are for a single link");
+    }
+    let lib = Library::open()?;
+    let sites = lib.load_sites()?;
+    let dl = Downloader::new(engine_config(&args)?).context("could not set up the HTTP client")?;
+    let mut links = Vec::new();
+    for url in urls {
+        let site = sites.for_url(&url);
+        let (dir, name) = target(&args, &site, one);
+        std::fs::create_dir_all(&dir)
+            .with_context(|| format!("cannot use download folder {}", dir.display()))?;
+        let options = options(&args, &site);
+        let entry = library::Entry {
+            options: options.clone(),
+            file_name: name,
+            ..library::Entry::new(url, std::path::absolute(&dir).unwrap_or(dir))
+        };
+        links.push(batch::Link {
+            req: entry.request(&sites, args.connections),
+            options,
+        });
+    }
+    if args.background {
+        if args.allow_private {
+            bail!(
+                "the background service takes that setting from host.json (\"allowPrivate\"), not --allow-private"
+            );
+        }
+        let n = links.len();
+        daemon::turn_on(&lib, &std::env::current_exe()?)?;
+        daemon::enqueue(
+            &lib,
+            links
+                .into_iter()
+                .map(|l| (l.req.url, l.req.dest_dir, l.req.file_name, l.options))
+                .collect(),
+        )?;
+        println!("{n} link(s) handed to the rdm service. `rdm` shows how they are doing.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let at_once = args
+        .jobs
+        .or(lib.prefs().max_active)
+        .unwrap_or(tui::DEFAULT_MAX_ACTIVE);
+    batch::run(&dl, Some(&lib), links, at_once, args.quiet).await
+}
+
+/// The folder and file name for a link: what the command line says, else
+/// the site's folder.
+fn target(args: &Args, site: &library::sites::Site, one: bool) -> (PathBuf, Option<String>) {
+    let here = args.output_dir == std::path::Path::new(".");
+    match &site.dir {
+        Some(d) if here => (d.clone(), args.name.clone()),
+        _ if one => split_output(&args.output_dir, args.name.clone()),
+        _ => (args.output_dir.clone(), None),
+    }
+}
+
+fn options(args: &Args, site: &library::sites::Site) -> Options {
+    Options {
+        connections: Some(args.connections),
+        limit: args.limit.map(NonZeroU32::get).or(site.limit),
+        sequential: args.sequential,
+        sha256: args.sha256.clone(),
+    }
+}
+
 async fn run(args: Args, url: String) -> Result<ExitCode> {
     let dl = Downloader::new(engine_config(&args)?).context("could not set up the HTTP client")?;
-    let (dir, name) = split_output(&args.output_dir, args.name.clone());
+    let lib = Library::open();
+    let site = match &lib {
+        Ok(l) => l.load_sites()?.for_url(&url),
+        Err(_) => Default::default(),
+    };
+    let (dir, name) = target(&args, &site, true);
     if name.is_some() && args.name.is_none() && !args.quiet {
         eprintln!(
             "Saving as {} in {}",
@@ -246,25 +346,20 @@ async fn run(args: Args, url: String) -> Result<ExitCode> {
         .sequential(args.sequential);
     req.file_name = name.clone();
     req.sha256 = args.sha256.clone();
-    req.rate_limit = args.limit;
+    let options = options(&args, &site);
+    req.rate_limit = options.limit.and_then(NonZeroU32::new);
+    site.cap(&mut req);
 
     // Record the download so the manager can resume it later. The list is a
     // convenience: if it can't be used, the download still runs.
-    let options = Options {
-        connections: Some(args.connections),
-        limit: args.limit.map(NonZeroU32::get),
-        sequential: args.sequential,
-        sha256: args.sha256.clone(),
+    let tracker = match lib.and_then(|lib| Tracker::begin(&lib, &url, &dir, name.as_deref(), options)) {
+        Ok(t) => Some(t),
+        Err(e) if e.is::<Busy>() => bail!("{e}"),
+        Err(e) => {
+            eprintln!("warning: not saved in the download list: {e:#}");
+            None
+        }
     };
-    let tracker =
-        match Library::open().and_then(|lib| Tracker::begin(&lib, &url, &dir, name.as_deref(), options)) {
-            Ok(t) => Some(t),
-            Err(e) if e.is::<Busy>() => bail!("{e}"),
-            Err(e) => {
-                eprintln!("warning: not saved in the download list: {e:#}");
-                None
-            }
-        };
 
     let job = dl.start(req);
     let (control, mut events, handle) = job.into_parts();
@@ -419,13 +514,13 @@ fn repair_args(args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
 }
 
 /// Options whose value is a path or file name, which often contains spaces.
-const PATH_LONG: &[&str] = &["--output-dir", "--output", "--dir", "--path", "--name"];
-const PATH_SHORT: &[&str] = &["-o", "-d", "-n"];
+const PATH_LONG: &[&str] = &["--output-dir", "--output", "--dir", "--path", "--name", "--input"];
+const PATH_SHORT: &[&str] = &["-o", "-d", "-n", "-i"];
 
 /// Rejoins a path that was split because it was not quoted.
 ///
-/// `-o E:\New folder` reaches us as `-o`, `E:\New`, `folder`. rdm takes one
-/// positional argument, the URL, and URLs always contain `://`, so words that
+/// `-o E:\New folder` reaches us as `-o`, `E:\New`, `folder`. rdm's
+/// positional arguments are URLs, which always contain `://`, so words that
 /// follow a path option and are neither an option nor a URL belong to the
 /// path. They are joined back with single spaces.
 fn join_spaced_values(args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
@@ -619,7 +714,27 @@ mod tests {
         ])))
         .unwrap();
         assert_eq!(a.output_dir, PathBuf::from("E:\\New folder"));
-        assert_eq!(a.url.as_deref(), Some(url));
+        assert_eq!(a.urls, [url]);
+        // Several links, some after a path.
+        let a = Args::try_parse_from(join_spaced_values(os(&[
+            "rdm",
+            url,
+            "-i",
+            "my",
+            "links.txt",
+            "https://y/z",
+            "-j",
+            "5",
+        ])))
+        .unwrap();
+        assert_eq!(a.urls, [url, "https://y/z"]);
+        assert_eq!(a.input, Some("my links.txt".into()));
+        let a = Args::try_parse_from(["rdm", "daemon", "autostart", "on"]).unwrap();
+        assert!(matches!(a.command, Some(Cmd::Daemon { .. })));
+        assert!(matches!(
+            Args::try_parse_from(["rdm", "update"]).unwrap().command,
+            Some(Cmd::Update { check: false })
+        ));
     }
 
     #[test]

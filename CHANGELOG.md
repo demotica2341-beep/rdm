@@ -6,6 +6,44 @@ Notable changes to rdm. Versions follow [semantic versioning](https://semver.org
 
 Nothing yet.
 
+## 0.3.0 - 2026-12-22
+
+### Added
+
+- **Background service.** `/service on` or `rdm daemon` keeps downloads going
+  with every rdm window and the browser closed. It can start at login
+  (`/service login on`, off by default) and goes on with its queue after a
+  crash or restart. `rdm -b <URL>...` hands links to it. The browser's
+  messages reach it over a pipe only your user can write to, so login cookies
+  still never touch the disk.
+- **Schedule.** `/schedule run 23:00-07:00`, `/schedule pause 09:00-17:00
+  weekdays` and `/schedule limit 1M 18:00-22:00` set when downloads run and
+  how fast.
+- **Several links at once.** `rdm URL URL...`, `rdm -i links.txt` (with `-j`
+  for how many at a time), and pasting many lines into the manager.
+- **Settings for one site**, by domain, in `sites.json` or with `/site`: a
+  connection cap shared by all downloads from it, a speed limit and a folder.
+- **Desktop notifications** when a download finishes, fails or its link
+  expires. `/notify off` turns them off.
+- `/move` reorders the queue.
+- The browser popup says when a newer rdm is available and can install it.
+- Release signing: `rdm update` can check that a release is signed with the
+  project's own key, for a version newer than the installed one. It takes
+  effect once the project publishes its key.
+
+### Changed
+
+- The queue is saved. Downloads that were running or waiting when rdm was
+  closed go on when it opens again; before, the queue was forgotten and
+  running ones stayed paused. Ones you paused stay paused.
+- Pausing or deleting a download with a low speed limit takes effect at once
+  instead of after the limit lets the next piece through.
+
+### Fixed
+
+- The manager no longer overwrites settings another rdm program changed
+  while it was open.
+
 ## 0.2.5 - 2026-12-20
 
 ### Added

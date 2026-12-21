@@ -1,9 +1,11 @@
 //! The host session: reads requests from the extension, runs downloads on
 //! `rdm-core`, and reports back.
 //!
-//! One session lives as long as the extension keeps its port open. When the
-//! browser closes the pipe, every running download is paused (its state file
-//! is saved) so the next session can resume it.
+//! A [`Hub`] holds the downloads; a [`Session`] is one browser connection to
+//! it. Run by the browser, the program has one of each: when the browser
+//! closes the pipe, every running download is paused (its state file is
+//! saved) so the next session can resume it. The background service keeps
+//! one hub while browsers come and go.
 
 mod job;
 
@@ -19,11 +21,12 @@ use std::time::Duration;
 use anyhow::Result;
 use rdm_core::header::{COOKIE, HeaderValue, REFERER, USER_AGENT};
 use rdm_core::{Config, Downloader, Error, Event, JobControl, NetConfig, NetworkPolicy, Request};
-use rdm_library::{Busy, Control, Library, Options, Source, Status, Tracker};
+use rdm_library::update::{self, Outcome};
+use rdm_library::{Busy, Control, Library, Options, Source, Status, Tracker, schedule};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::{Semaphore, mpsc};
-use tokio::task::JoinSet;
+use tokio::sync::{Semaphore, mpsc, watch};
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
 use crate::config::{self, HostConfig, same_dir};
 use crate::frame::{read_frame, write_frame};
@@ -44,6 +47,8 @@ pub struct HostEnv {
     /// This program, for the daily look for a newer rdm (which installs it
     /// when automatic updates are on). `None` never looks.
     pub update_exe: Option<PathBuf>,
+    /// This is the background service: downloads outlive the browser.
+    pub service: bool,
 }
 
 impl HostEnv {
@@ -63,6 +68,7 @@ impl HostEnv {
             pick_folder: system::folder_picker(parent_window),
             open_tui: system::tui_launcher(),
             update_exe: std::env::current_exe().ok(),
+            service: false,
         }
     }
 }
@@ -99,7 +105,9 @@ fn limit_out(l: Option<NonZeroU32>) -> Option<u64> {
 
 #[derive(Clone)]
 struct Running {
-    control: JobControl,
+    /// The engine's handle on the current attempt; a new one after the
+    /// schedule stopped the last.
+    control: Arc<Mutex<JobControl>>,
     /// Wakes a job still waiting in the queue.
     wake: CancellationToken,
     /// Set by `cancel` (as opposed to `pause`).
@@ -109,19 +117,32 @@ struct Running {
 impl Running {
     fn new() -> Self {
         Self {
-            control: JobControl::new(),
+            control: Arc::default(),
             wake: CancellationToken::new(),
             cancelled: Arc::default(),
         }
     }
+    fn control(&self) -> std::sync::MutexGuard<'_, JobControl> {
+        self.control.lock().expect("control lock")
+    }
+    // `wake` goes first: `renew` looks at it under the lock.
     fn pause(&self) {
-        self.control.pause();
         self.wake.cancel();
+        self.control().pause();
     }
     fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
-        self.control.cancel();
         self.wake.cancel();
+        self.control().cancel();
+    }
+    /// After a pause: if it wasn't the user's, gets ready to go on.
+    fn renew(&self) -> bool {
+        let mut c = self.control();
+        if self.wake.is_cancelled() {
+            return false;
+        }
+        *c = JobControl::new();
+        true
     }
     fn is_cancel(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
@@ -131,16 +152,52 @@ impl Running {
 type Jobs = Arc<Mutex<HashMap<String, Entry>>>;
 type Cfg = Arc<Mutex<HostConfig>>;
 
-struct Session {
+/// The downloads, and everything that outlives one browser connection.
+pub struct HubInner {
     cfg: Cfg,
     env: HostEnv,
     dl: Downloader,
-    out: Out,
     jobs: Jobs,
     slots: Arc<Semaphore>,
-    tasks: JoinSet<()>,
+    tasks: TaskTracker,
     /// A folder window is open; only one at a time.
     picking: Arc<AtomicBool>,
+    /// True while the schedule says not to download.
+    hold: watch::Sender<bool>,
+    /// The limit last given to the engine for all downloads together.
+    shared_limit: Mutex<Option<u32>>,
+    clients: Mutex<Vec<Out>>,
+    /// The latest news of each download, oldest first, for a browser that
+    /// connects (again) to the background service.
+    news: Mutex<Vec<(String, Outgoing)>>,
+}
+
+/// A shared handle to the downloads.
+#[derive(Clone)]
+pub struct Hub(Arc<HubInner>);
+
+impl std::ops::Deref for Hub {
+    type Target = HubInner;
+    fn deref(&self) -> &HubInner {
+        &self.0
+    }
+}
+
+/// Downloads whose news is kept.
+const MAX_NEWS: usize = 500;
+
+/// One browser connection. Without `out`, a request from the rdm manager.
+struct Session {
+    hub: Hub,
+    out: Option<Out>,
+    pick_folder: FolderPicker,
+}
+
+impl std::ops::Deref for Session {
+    type Target = Hub;
+    fn deref(&self) -> &Hub {
+        &self.hub
+    }
 }
 
 fn folders_msg(cfg: &HostConfig, purpose: Option<FolderPurpose>, chosen: Option<&Path>) -> Outgoing {
@@ -196,8 +253,8 @@ where
 /// Like [`serve`], with a chosen environment and a custom way to build the
 /// [`Downloader`].
 pub async fn serve_with<R, W>(
-    mut reader: R,
-    mut writer: W,
+    reader: R,
+    writer: W,
     cfg: HostConfig,
     env: HostEnv,
     make: impl FnOnce(Config) -> rdm_core::Result<Downloader>,
@@ -206,91 +263,169 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    let dl = make(engine_config(&cfg))?;
-    let (out, mut rx) = mpsc::unbounded_channel::<Outgoing>();
-    let writer_task = tokio::spawn(async move {
-        while let Some(msg) = rx.recv().await {
-            let bytes = serde_json::to_vec(&msg).expect("messages always serialize");
-            if let Err(e) = write_frame(&mut writer, &bytes).await {
-                // The browser is gone; nobody is left to tell.
-                tracing::debug!(error = %e, "write to browser failed");
-                break;
-            }
-        }
-    });
-
-    let mut s = Session {
-        slots: Arc::new(Semaphore::new(cfg.max_jobs.max(1))),
-        cfg: Arc::new(Mutex::new(cfg)),
-        env,
-        dl,
-        out,
-        jobs: Arc::default(),
-        tasks: JoinSet::new(),
-        picking: Arc::default(),
-    };
-    s.update_daily();
+    let hub = Hub::new(cfg, env, make)?;
+    hub.update_daily();
     let mut poll = tokio::time::interval(CONTROL_POLL);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let session = hub.session(reader, writer, None);
+    tokio::pin!(session);
     loop {
-        // Wait for the browser's next message, and meanwhile look for
-        // requests from the rdm manager. The read is polled to completion
-        // rather than restarted, because half a frame must not be lost.
-        let frame = {
-            let read = read_frame(&mut reader);
-            tokio::pin!(read);
-            loop {
-                tokio::select! {
-                    r = &mut read => break r,
-                    _ = poll.tick() => s.poll_controls(),
-                }
-            }
-        };
-        let frame = match frame {
-            Ok(Some(f)) => f,
-            Ok(None) => break,
-            Err(e) => {
-                tracing::warn!(error = %e, "bad frame from browser; ending session");
-                break;
-            }
-        };
-        match serde_json::from_slice::<Incoming>(&frame) {
-            Ok(msg) => s.handle(msg),
-            Err(e) => s.send(Outgoing::Error {
-                id: None,
-                message: format!("unreadable message: {e}"),
-            }),
-        }
-        while s.tasks.try_join_next().is_some() {}
-    }
-
-    tracing::info!("browser disconnected; pausing downloads");
-    for e in s.jobs.lock().expect("jobs lock").values() {
-        if let Some(r) = &e.run {
-            r.pause();
+        tokio::select! {
+            r = &mut session => break r,
+            _ = poll.tick() => hub.tick(),
         }
     }
-    let drain = async { while s.tasks.join_next().await.is_some() {} };
-    if tokio::time::timeout(SHUTDOWN_GRACE, drain).await.is_err() {
-        tracing::warn!("some downloads did not stop in time");
-        s.tasks.shutdown().await;
-    }
-    // Last sender gone: the writer drains what is left and stops.
-    drop(s);
-    let _ = writer_task.await;
-    Ok(())
 }
 
-impl Session {
-    fn send(&self, msg: Outgoing) {
-        let _ = self.out.send(msg);
+impl Hub {
+    pub fn new(
+        cfg: HostConfig,
+        env: HostEnv,
+        make: impl FnOnce(Config) -> rdm_core::Result<Downloader>,
+    ) -> Result<Self> {
+        Ok(Self(Arc::new(HubInner {
+            dl: make(engine_config(&cfg))?,
+            slots: Arc::new(Semaphore::new(cfg.max_jobs.max(1))),
+            shared_limit: Mutex::new(cfg.rate_limit.filter(|&l| l > 0)),
+            cfg: Arc::new(Mutex::new(cfg)),
+            env,
+            jobs: Arc::default(),
+            tasks: TaskTracker::new(),
+            picking: Arc::default(),
+            hold: watch::Sender::new(false),
+            clients: Mutex::default(),
+            news: Mutex::default(),
+        })))
     }
 
-    fn error(&self, id: Option<&str>, message: impl Into<String>) {
-        self.send(Outgoing::Error {
-            id: id.map(str::to_owned),
-            message: message.into(),
+    /// The engine, for downloads that don't come from the browser. They
+    /// share its limits.
+    pub fn downloader(&self) -> &Downloader {
+        &self.dl
+    }
+
+    /// Whether the schedule says not to download now.
+    pub fn held(&self) -> bool {
+        *self.hold.borrow()
+    }
+
+    /// Whether any browser download is running or waiting.
+    pub fn busy(&self) -> bool {
+        !self.tasks.is_empty()
+    }
+
+    /// Serves one browser until it closes `reader`. When the last one of a
+    /// hub run by the browser goes, call [`Hub::shutdown`].
+    /// `pick_folder` replaces the environment's folder window.
+    pub async fn session<R, W>(
+        &self,
+        mut reader: R,
+        mut writer: W,
+        pick_folder: Option<FolderPicker>,
+    ) -> Result<()>
+    where
+        R: AsyncRead + Unpin,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        let (out, mut rx) = mpsc::unbounded_channel::<Outgoing>();
+        let writer_task = tokio::spawn(async move {
+            while let Some(msg) = rx.recv().await {
+                let bytes = serde_json::to_vec(&msg).expect("messages always serialize");
+                if let Err(e) = write_frame(&mut writer, &bytes).await {
+                    // The browser is gone; nobody is left to tell.
+                    tracing::debug!(error = %e, "write to browser failed");
+                    break;
+                }
+            }
         });
+        self.clients.lock().expect("clients lock").push(out.clone());
+        let s = Session {
+            hub: self.clone(),
+            pick_folder: pick_folder.unwrap_or_else(|| self.env.pick_folder.clone()),
+            out: Some(out.clone()),
+        };
+        loop {
+            let frame = match read_frame(&mut reader).await {
+                Ok(Some(f)) => f,
+                Ok(None) => break,
+                Err(e) => {
+                    tracing::warn!(error = %e, "bad frame from browser; ending session");
+                    break;
+                }
+            };
+            match serde_json::from_slice::<Incoming>(&frame) {
+                Ok(msg) => s.handle(msg),
+                Err(e) => s.send(Outgoing::Error {
+                    id: None,
+                    message: format!("unreadable message: {e}"),
+                }),
+            }
+        }
+        if !self.env.service {
+            self.shutdown().await;
+        }
+        self.clients
+            .lock()
+            .expect("clients lock")
+            .retain(|c| !c.same_channel(&out));
+        // Last sender gone: the writer drains what is left and stops.
+        drop((s, out));
+        let _ = writer_task.await;
+        Ok(())
+    }
+
+    /// Pauses every download and waits for their progress to be saved.
+    pub async fn shutdown(&self) {
+        tracing::info!("pausing browser downloads");
+        for e in self.jobs.lock().expect("jobs lock").values() {
+            if let Some(r) = &e.run {
+                r.pause();
+            }
+        }
+        self.tasks.close();
+        if tokio::time::timeout(SHUTDOWN_GRACE, self.tasks.wait())
+            .await
+            .is_err()
+        {
+            tracing::warn!("some downloads did not stop in time");
+        }
+    }
+
+    /// Tells every connected browser, and remembers news about a download.
+    fn tell(&self, msg: Outgoing) {
+        if let Some(id) = msg.news_of() {
+            let mut news = self.news.lock().expect("news lock");
+            news.retain(|(i, _)| i != id);
+            news.push((id.to_owned(), msg.clone()));
+            if news.len() > MAX_NEWS {
+                news.remove(0);
+            }
+        }
+        for c in self.clients.lock().expect("clients lock").iter() {
+            let _ = c.send(msg.clone());
+        }
+    }
+
+    /// Acts on requests from the rdm manager and on the schedule. Called
+    /// about twice a second.
+    pub fn tick(&self) {
+        self.poll_controls();
+        let rules = self
+            .env
+            .library
+            .as_ref()
+            .map(|l| l.prefs().schedule)
+            .unwrap_or_default();
+        let now = schedule::now(&rules);
+        self.hold
+            .send_if_modified(|h| std::mem::replace(h, now.hold) != now.hold);
+        let own = self.cfg().rate_limit.filter(|&l| l > 0);
+        let limit = own.into_iter().chain(now.limit).min();
+        let mut current = self.shared_limit.lock().expect("limit lock");
+        if *current != limit {
+            *current = limit;
+            self.dl.set_global_rate_limit(limit.and_then(NonZeroU32::new));
+        }
     }
 
     fn cfg(&self) -> std::sync::MutexGuard<'_, HostConfig> {
@@ -300,7 +435,7 @@ impl Session {
     /// Acts on requests the rdm manager left for downloads this host runs
     /// or remembers. They go through the same paths as the extension's own
     /// messages, so the extension hears about every change.
-    fn poll_controls(&mut self) {
+    fn poll_controls(&self) {
         let Some(lib) = self.env.library.clone() else {
             return;
         };
@@ -314,11 +449,16 @@ impl Session {
         if mine.is_empty() {
             return;
         }
+        let s = Session {
+            hub: self.clone(),
+            out: None,
+            pick_folder: self.env.pick_folder.clone(),
+        };
         for c in lib.take_controls(|id| mine.contains_key(&id)) {
             let Some(id) = mine.get(&c.id()).cloned() else {
                 continue;
             };
-            self.handle(match c {
+            s.handle(match c {
                 Control::Pause { .. } => Incoming::Pause { id },
                 Control::Resume { .. } => Incoming::Resume { id },
                 Control::Cancel { .. } => Incoming::Cancel { id, file_name: None },
@@ -326,6 +466,8 @@ impl Session {
                     id,
                     rate_limit: limit.map(u64::from),
                 },
+                // For the service's own queue; never one of these IDs.
+                Control::Relink { .. } | Control::StopService => continue,
             });
         }
     }
@@ -334,27 +476,112 @@ impl Session {
     /// if automatic updates are on. This session keeps running the old
     /// program; the extension is told, so it can reload itself (and start
     /// the new rdm-host) when no download is running.
-    fn update_daily(&self) {
+    pub fn update_daily(&self) {
         let (Some(exe), Some(lib)) = (self.env.update_exe.clone(), self.env.library.clone()) else {
             return;
         };
-        let out = self.out.clone();
+        let hub = self.clone();
         tokio::spawn(async move {
-            match rdm_library::update::daily(&lib, &exe, &mut |line| tracing::info!("{line}")).await {
-                Ok(Some(rdm_library::update::Outcome::Installed { version, installed })) => {
-                    tracing::info!(%version, "installed a newer rdm");
-                    let _ = out.send(Outgoing::Updated {
-                        version,
-                        extension: !installed.extensions.is_empty(),
-                    });
-                }
-                Ok(other) => tracing::debug!(?other, "update look"),
+            match update::daily(&lib, &exe, &mut |line| tracing::info!("{line}")).await {
+                Ok(Some(found)) => hub.report_update(found),
+                Ok(None) => {}
                 Err(e) => tracing::warn!(error = %format!("{e:#}"), "couldn't update rdm"),
             }
         });
     }
 
-    fn handle(&mut self, msg: Incoming) {
+    /// Tells the extension what a look for a newer rdm found.
+    fn report_update(&self, found: Outcome) {
+        match found {
+            Outcome::Installed { version, installed } => {
+                tracing::info!(%version, "installed a newer rdm");
+                self.tell(Outgoing::Updated {
+                    version,
+                    extension: !installed.extensions.is_empty(),
+                });
+            }
+            Outcome::Available {
+                version,
+                from_source: false,
+            } => self.tell(Outgoing::UpdateAvailable { version }),
+            other => tracing::debug!(?other, "update look"),
+        }
+    }
+}
+
+impl Session {
+    /// Messages about a download go to every browser, answers to this one.
+    fn send(&self, msg: Outgoing) {
+        match &self.out {
+            Some(out) if msg.news_of().is_none() => {
+                let _ = out.send(msg);
+            }
+            _ => self.tell(msg),
+        }
+    }
+
+    fn error(&self, id: Option<&str>, message: impl Into<String>) {
+        self.send(Outgoing::Error {
+            id: id.map(str::to_owned),
+            message: message.into(),
+        });
+    }
+
+    /// The Install button in the popup.
+    fn install_update(&self) {
+        let (Some(exe), Some(lib)) = (self.env.update_exe.clone(), self.env.library.clone()) else {
+            return self.error(None, "this rdm can't update itself");
+        };
+        let (hub, out) = (self.hub.clone(), self.out.clone());
+        tokio::spawn(async move {
+            let fail = |message: String| {
+                if let Some(o) = &out {
+                    let _ = o.send(Outgoing::Error { id: None, message });
+                }
+            };
+            match update::check(&exe, true, &mut |line| tracing::info!("{line}")).await {
+                Ok(Outcome::UpToDate) => fail("rdm is already up to date".into()),
+                Ok(Outcome::Available { .. }) => {
+                    fail("this rdm was built from source; update the source and run install.cmd".into())
+                }
+                Ok(found) => {
+                    let mut prefs = lib.prefs();
+                    update::remember(&mut prefs, &found);
+                    let _ = lib.save_prefs(&prefs);
+                    hub.report_update(found);
+                }
+                Err(e) => fail(format!("couldn't update rdm: {e:#}")),
+            }
+        });
+    }
+
+    /// Where a download without a chosen folder goes, and the site's
+    /// settings for it: where it was, if it is in the list unfinished;
+    /// else the site's folder, or the download folder.
+    fn place(&self, url: &str, chosen: Option<PathBuf>, rate_limit: Option<u64>) -> (PathBuf, Option<u64>) {
+        let default = || self.cfg().download_dir.clone();
+        let Some(lib) = &self.env.library else {
+            return (chosen.unwrap_or_else(default), rate_limit);
+        };
+        let site = lib.sites().for_url(url);
+        let before = lib.load().ok().and_then(|l| {
+            l.downloads
+                .into_iter()
+                .find(|e| e.source == Source::Browser && e.status != Status::Done && e.url == url)
+        });
+        // A download resumed at full speed was set to it on purpose.
+        let limit = rate_limit.or_else(|| match before {
+            Some(_) => None,
+            None => site.limit.map(u64::from),
+        });
+        let dir = chosen
+            .or_else(|| before.map(|e| e.dir))
+            .or(site.dir)
+            .unwrap_or_else(default);
+        (dir, limit)
+    }
+
+    fn handle(&self, msg: Incoming) {
         match msg {
             Incoming::Ping => {
                 let cfg = self.cfg();
@@ -370,7 +597,24 @@ impl Session {
                 };
                 drop(cfg);
                 self.send(pong);
+                // A browser that reconnects to the background service hears
+                // what happened to its downloads meanwhile.
+                if let Some(out) = &self.out {
+                    for (_, msg) in self.news.lock().expect("news lock").iter() {
+                        let _ = out.send(msg.clone());
+                    }
+                }
+                if let Some(version) = self
+                    .env
+                    .library
+                    .as_ref()
+                    .filter(|_| self.env.update_exe.is_some())
+                    .and_then(|l| update::available(&l.prefs()))
+                {
+                    self.send(Outgoing::UpdateAvailable { version });
+                }
             }
+            Incoming::InstallUpdate => self.install_update(),
             Incoming::ChooseFolder { purpose } => self.choose_folder(purpose),
             Incoming::SetDefaultDir { dir } => {
                 let mut cfg = self.cfg();
@@ -411,19 +655,17 @@ impl Session {
                 }
                 // Only folders the user chose: the download folder, or one
                 // picked in the folder window.
-                let dir = {
-                    let cfg = self.cfg();
-                    match dir {
-                        None => Some(cfg.download_dir.clone()),
-                        Some(d) => cfg.allowed(Path::new(&d)),
-                    }
+                let chosen = match dir {
+                    None => Ok(None),
+                    Some(d) => self.cfg().allowed(Path::new(&d)).map(Some).ok_or(()),
                 };
-                let Some(dir) = dir else {
+                let Ok(chosen) = chosen else {
                     return self.send(Outgoing::Failed {
                         id,
                         error: "that folder isn't allowed; choose it in the rdm popup first".into(),
                     });
                 };
+                let (dir, rate_limit) = self.place(&url, chosen, rate_limit);
                 if let Err(e) = std::fs::create_dir_all(&dir) {
                     return self.send(Outgoing::Failed {
                         id,
@@ -463,7 +705,7 @@ impl Session {
                 let new = limit_out(e.req.rate_limit);
                 if let Some(r) = &e.run {
                     // Takes effect at once; every connection stays open.
-                    r.control.set_rate_limit(e.req.rate_limit);
+                    r.control().set_rate_limit(e.req.rate_limit);
                 }
                 drop(jobs);
                 self.send(Outgoing::Limit { id, rate_limit: new });
@@ -501,15 +743,15 @@ impl Session {
         if self.picking.swap(true, Ordering::AcqRel) {
             return self.error(None, "the folder window is already open");
         }
-        let (cfg, env, out, picking) = (
+        let (cfg, env, hub, pick) = (
             self.cfg.clone(),
             self.env.clone(),
-            self.out.clone(),
-            self.picking.clone(),
+            self.hub.clone(),
+            self.pick_folder.clone(),
         );
         let start = cfg.lock().expect("config lock").download_dir.clone();
         tokio::task::spawn_blocking(move || {
-            let chosen = (env.pick_folder)(Some(start));
+            let chosen = pick(Some(start));
             let mut c = cfg.lock().expect("config lock");
             if let Some(p) = &chosen {
                 match purpose {
@@ -524,8 +766,8 @@ impl Session {
             }
             // Free the window before answering: the extension may ask
             // again as soon as it hears back.
-            picking.store(false, Ordering::Release);
-            let _ = out.send(folders_msg(&c, Some(purpose), chosen.as_deref()));
+            hub.picking.store(false, Ordering::Release);
+            hub.tell(folders_msg(&c, Some(purpose), chosen.as_deref()));
         });
     }
 
@@ -539,6 +781,9 @@ impl Session {
         user_agent: Option<String>,
     ) -> Result<Request, String> {
         let mut req = Request::new(url, dir);
+        if let Some(lib) = &self.env.library {
+            lib.sites().for_url(&req.url).cap(&mut req);
+        }
         if let Some(n) = file_name.filter(|n| !n.trim().is_empty()) {
             req = req.file_name(n);
         }
@@ -559,7 +804,7 @@ impl Session {
         Ok(req)
     }
 
-    fn start(&mut self, id: String) {
+    fn start(&self, id: String) {
         let run = Running::new();
         let req = {
             let mut jobs = self.jobs.lock().expect("jobs lock");
@@ -571,11 +816,7 @@ impl Session {
             id,
             req,
             run,
-            dl: self.dl.clone(),
-            out: self.out.clone(),
-            jobs: self.jobs.clone(),
-            slots: self.slots.clone(),
-            lib: self.env.library.clone(),
+            hub: self.hub.clone(),
             tracker: None,
         };
         self.tasks.spawn(job.run());
@@ -598,7 +839,21 @@ impl Session {
                 drop(jobs);
                 match hint {
                     Some(name) => {
-                        let dir = self.cfg().download_dir.clone();
+                        // The list knows if it went to another folder.
+                        let dir = self
+                            .env
+                            .library
+                            .as_ref()
+                            .and_then(|l| l.load().ok())
+                            .and_then(|l| {
+                                l.downloads.into_iter().find(|e| {
+                                    e.source == Source::Browser
+                                        && e.status != Status::Done
+                                        && e.file_name.as_deref() == Some(&*name)
+                                })
+                            })
+                            .map(|e| e.dir)
+                            .unwrap_or_else(|| self.cfg().download_dir.clone());
                         discard(&dir, &name);
                         self.forget(&dir, &name);
                         self.send(Outgoing::Cancelled { id });

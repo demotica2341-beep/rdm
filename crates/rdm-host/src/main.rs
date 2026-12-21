@@ -93,6 +93,27 @@ fn extension_ids(args: &[String]) -> Result<Vec<String>> {
     Ok(ids)
 }
 
+/// A connection to the background service, if the user turned it on. When
+/// it can't be reached, downloads run here, as without it.
+async fn service(env: &rdm_host::HostEnv, parent: Option<isize>) -> Option<rdm_host::relay::Client> {
+    let lib = env.library.clone()?;
+    if lib.prefs().service != Some(true) && !lib.service_running() {
+        return None;
+    }
+    let connect = async {
+        let l = lib.clone();
+        tokio::task::spawn_blocking(move || l.start_service(&rdm_host::system::rdm_exe()?)).await??;
+        rdm_host::relay::connect(&lib, parent).await
+    };
+    match connect.await {
+        Ok(c) => Some(c),
+        Err(e) => {
+            tracing::warn!(error = %format!("{e:#}"), "running downloads without the background service");
+            None
+        }
+    }
+}
+
 fn host() -> Result<()> {
     // stdout carries the protocol, so logs go to stderr only. Chrome shows
     // them when started with --enable-logging.
@@ -108,8 +129,17 @@ fn host() -> Result<()> {
     // Chrome names its window so the folder window can open in front of it.
     let args: Vec<String> = std::env::args().skip(1).collect();
     let rt = tokio::runtime::Runtime::new()?;
+    let parent = rdm_host::system::parent_window(&args);
     rt.block_on(async {
-        let env = rdm_host::HostEnv::system(rdm_host::system::parent_window(&args));
+        let env = rdm_host::HostEnv::system(parent);
+        if let Some(service) = service(&env, parent).await {
+            let r = rdm_host::relay::relay(tokio::io::stdin(), tokio::io::stdout(), service).await;
+            tracing::info!(?r, "relay ended");
+            // Not a return: that would wait for the thread reading stdin.
+            // When the service stops, this must end for the browser to
+            // notice and connect again.
+            std::process::exit(0);
+        }
         rdm_host::serve_with(
             tokio::io::stdin(),
             tokio::io::stdout(),

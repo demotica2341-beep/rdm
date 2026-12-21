@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security problem privately
+    url: https://github.com/demotica2341-beep/rdm/security/advisories/new
+    about: Please don't open a public issue for a vulnerability.
+  - name: Documentation
+    url: https://github.com/demotica2341-beep/rdm/tree/master/docs
+    about: Getting started, every command, and examples.

@@ -48,6 +48,8 @@ pub enum Incoming {
     /// speed at once, keeping its connections; a stopped one uses it when
     /// resumed. `null` means full speed.
     SetLimit { id: String, rate_limit: Option<u64> },
+    /// Installs the newer rdm that `updateAvailable` told about.
+    InstallUpdate,
     /// Stops a download and keeps its partial data.
     Pause { id: String },
     /// Starts a download paused in this session again.
@@ -65,7 +67,7 @@ pub enum FolderPurpose {
 }
 
 /// What this host supports, so the extension can tell an outdated one.
-pub const FEATURES: &[&str] = &["setLimit", "folders", "openTui"];
+pub const FEATURES: &[&str] = &["setLimit", "folders", "openTui", "update"];
 
 /// Host to extension.
 #[derive(Debug, Serialize, Deserialize, PartialEq, Clone)]
@@ -111,6 +113,10 @@ pub enum Outgoing {
         version: String,
         extension: bool,
     },
+    /// A newer rdm exists. `installUpdate` installs it.
+    UpdateAvailable {
+        version: String,
+    },
     /// The speed limit of a download changed.
     Limit {
         id: String,
@@ -144,6 +150,22 @@ pub enum Outgoing {
         id: Option<String>,
         message: String,
     },
+}
+
+impl Outgoing {
+    /// The download this is news of: a message that says what state it is
+    /// in now, whatever was said before.
+    pub fn news_of(&self) -> Option<&str> {
+        match self {
+            Self::Queued { id }
+            | Self::Started { id, .. }
+            | Self::Paused { id, .. }
+            | Self::Cancelled { id }
+            | Self::Finished { id, .. }
+            | Self::Failed { id, .. } => Some(id),
+            _ => None,
+        }
+    }
 }
 
 /// IDs come from the extension and end up in logs; keep them boring.

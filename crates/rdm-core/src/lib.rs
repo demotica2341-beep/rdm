@@ -36,7 +36,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use governor::DefaultDirectRateLimiter;
 use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -139,6 +138,10 @@ pub struct Request {
     pub sha256: Option<String>,
     /// Overrides `Config::connections`.
     pub connections: Option<usize>,
+    /// Lowers `Config::max_connections` for this job, and makes every job
+    /// with a cap for the same site share it: two downloads capped at 2
+    /// open 2 connections between them.
+    pub max_connections: Option<usize>,
     /// Bytes per second for this job only.
     pub rate_limit: Option<NonZeroU32>,
     /// Fetch front to back so the file can be consumed while downloading.
@@ -175,6 +178,7 @@ impl Request {
             file_name: None,
             sha256: None,
             connections: None,
+            max_connections: None,
             rate_limit: None,
             sequential: false,
             refresh_url: None,
@@ -299,20 +303,24 @@ pub(crate) struct Inner {
     pub client: net::HttpClient,
     pub cfg: Config,
     hosts: Mutex<HashMap<String, Arc<Semaphore>>>,
-    pub global_limiter: Option<Arc<DefaultDirectRateLimiter>>,
+    pub global_rate: Arc<worker::RateSlot>,
 }
 
 impl Inner {
-    pub fn host_semaphore(&self, url: &url::Url) -> Arc<Semaphore> {
+    pub fn host_semaphore(&self, url: &url::Url, cap: Option<usize>) -> Arc<Semaphore> {
         let key = format!(
-            "{}:{}",
+            "{}{}:{}",
+            cap.map(|c| format!("{c}@")).unwrap_or_default(),
             url.host_str().unwrap_or(""),
             url.port_or_known_default().unwrap_or(0)
         );
         let mut hosts = self.hosts.lock().expect("hosts lock");
         hosts
             .entry(key)
-            .or_insert_with(|| Arc::new(Semaphore::new(self.cfg.per_host_connections.max(1))))
+            .or_insert_with(|| {
+                let n = self.cfg.per_host_connections.min(cap.unwrap_or(usize::MAX));
+                Arc::new(Semaphore::new(n.max(1)))
+            })
             .clone()
     }
 }
@@ -333,19 +341,26 @@ impl Downloader {
     /// whatever it returns.
     pub fn with_resolver(cfg: Config, resolver: Arc<dyn HostResolver>) -> Result<Self> {
         let client = net::HttpClient::with_resolver(cfg.network.clone(), resolver)?;
-        let global_limiter = cfg.global_rate_limit.map(worker::make_limiter);
+        let global_rate = Arc::new(worker::RateSlot::default());
+        global_rate.set(cfg.global_rate_limit);
         Ok(Self {
             inner: Arc::new(Inner {
                 client,
                 cfg,
                 hosts: Mutex::new(HashMap::new()),
-                global_limiter,
+                global_rate,
             }),
         })
     }
 
     pub fn config(&self) -> &Config {
         &self.inner.cfg
+    }
+
+    /// Changes the limit shared by every job, including running ones: bytes
+    /// per second, or `None` for no limit.
+    pub fn set_global_rate_limit(&self, bytes_per_sec: Option<NonZeroU32>) {
+        self.inner.global_rate.set(bytes_per_sec);
     }
 
     /// Starts a download on the current Tokio runtime.

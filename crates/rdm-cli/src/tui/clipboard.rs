@@ -83,11 +83,10 @@ impl App {
     pub(super) fn set_clipboard(&mut self, on: Option<bool>) {
         if let Some(on) = on {
             self.clip_on.store(on, Ordering::Relaxed);
-            self.prefs.clipboard = Some(on);
+            self.change_prefs(|p| p.clipboard = Some(on));
             if !on {
                 self.offer = None;
             }
-            self.save_prefs();
         }
         if self.clip_on.load(Ordering::Relaxed) {
             self.info(

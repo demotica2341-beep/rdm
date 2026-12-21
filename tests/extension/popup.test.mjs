@@ -137,6 +137,22 @@ await chrome.storage.session.set({ host: session.host });
 await tick();
 check(!$("#hint").hidden && $("#hint").textContent.includes("outdated"), "outdated engine is called out");
 
+
+// A newer rdm: a notice with an Install button, until it is installed.
+check($("#update").hidden, "no update notice without an update");
+await chrome.storage.session.set({ update: { version: "9.0.0", installing: false } });
+await tick();
+check(!$("#update").hidden && $("#update-text").textContent.includes("9.0.0"), "a newer rdm is offered");
+$("#install-update").click();
+await tick();
+check(sent.some((m) => m.cmd === "installUpdate"), "Install asks the engine to update");
+await chrome.storage.session.set({ update: { version: "9.0.0", installing: true } });
+await tick();
+check($("#install-update").disabled, "Install can't be pressed twice");
+await chrome.storage.session.set({ update: null });
+await tick();
+check($("#update").hidden, "the notice goes away once installed");
+
 console.log(failures ? `${failures} FAILED` : "all popup checks passed");
 fs.rmSync(ext, { recursive: true, force: true });
 process.exit(failures ? 1 : 0);

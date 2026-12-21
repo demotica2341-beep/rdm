@@ -1,0 +1,25 @@
+name: Feature request
+description: An idea for rdm
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: The [roadmap](https://github.com/demotica2341-beep/rdm#roadmap) lists what is already planned.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How should rdm help?
+    validations:
+      required: true
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Would you like to work on it?
+      options:
+        - label: Yes, I can send a pull request

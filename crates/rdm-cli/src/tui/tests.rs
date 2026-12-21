@@ -847,3 +847,205 @@ async fn automatic_updates_are_off_until_turned_on() {
     send(&mut s.app, "/update auto off");
     assert_eq!(s.app.lib.prefs().auto_update, Some(false));
 }
+
+// ---- saved queue, many links, sites, schedule, service --------------------
+
+/// Another manager on the same list, as after closing and opening rdm.
+fn reopen(s: &mut Setup) {
+    let args = <Args as clap::Parser>::parse_from(["rdm", "-o", s.dir.to_str().unwrap(), "--allow-private"]);
+    let dl = Downloader::new(engine_config(&args).unwrap()).unwrap();
+    let (tx, rx) = mpsc::unbounded_channel();
+    let lib = Library::at(s.app.lib.dir().to_owned()).unwrap();
+    s.app._open = None; // the old window is gone
+    s.app = App::new(lib, dl, tx, &args);
+    s.rx = rx;
+}
+
+async fn drain(s: &mut Setup, until: impl Fn(&App) -> bool) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while !until(&s.app) {
+        assert!(
+            Instant::now() < end,
+            "timed out:\n{}",
+            screen(&mut s.app, 120, 40)
+        );
+        if let Ok(Some(m)) = tokio::time::timeout(Duration::from_millis(50), s.rx.recv()).await {
+            s.app.on_msg(m);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn closing_mid_queue_and_reopening_goes_on() {
+    let srv = rdm_testserver::TestServer::start(slow_server()).await;
+    let mut s = setup(&["--allow-private"]);
+    send(&mut s.app, "/max 1");
+    for n in ["a", "b", "c"] {
+        send(&mut s.app, &srv.url(&format!("/file/{n}.bin")));
+    }
+    assert_eq!(s.app.waiting(), [2, 3]);
+    send(&mut s.app, "/move 3 top");
+    assert_eq!(s.app.waiting(), [3, 2]);
+    assert!(screen(&mut s.app, 120, 40).contains("is number 1 of 2 waiting"));
+    send(&mut s.app, "/move 1 top");
+    assert!(screen(&mut s.app, 120, 40).contains("isn't waiting in the queue"));
+
+    s.app.quit();
+    drain(&mut s, |a| a.running.is_empty()).await;
+    assert_eq!(s.app.lib.load().unwrap().queued(), [1, 3, 2]);
+
+    reopen(&mut s);
+    assert!(s.app.running.is_empty());
+    s.app.resume_queue();
+    assert!(
+        s.app.running.contains_key(&1),
+        "the one that was running goes first"
+    );
+    assert_eq!(s.app.waiting(), [3, 2]);
+    assert!(screen(&mut s.app, 120, 40).contains("Going on with 3 download(s)"));
+
+    // Paused by the user, nothing goes on at the next start.
+    send(&mut s.app, "/pause all");
+    drain(&mut s, |a| a.running.is_empty()).await;
+    assert!(s.app.lib.load().unwrap().queued().is_empty());
+    reopen(&mut s);
+    s.app.resume_queue();
+    assert!(s.app.running.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn several_pasted_links_are_offered_together() {
+    let srv = rdm_testserver::TestServer::start(rdm_testserver::Behavior::sized(64 << 10)).await;
+    let mut s = setup(&["--allow-private"]);
+    let text = format!("{}\r\n\r\n{}\n", srv.url("/file/a.bin"), srv.url("/file/b.bin"));
+    s.app.on_term(Term::Paste(text.clone()));
+    assert!(screen(&mut s.app, 120, 30).contains("Download these 2 links?"));
+    s.app.on_key(key(KeyCode::Char('n')));
+    assert!(s.app.items.is_empty());
+    s.app.on_term(Term::Paste(text));
+    s.app.on_key(key(KeyCode::Char('y')));
+    assert_eq!(s.app.items.len(), 2);
+    drain(&mut s, |a| a.items.iter().all(|i| i.status == Status::Done)).await;
+    // On one line, separated by spaces.
+    send(&mut s.app, "https://h.invalid/x https://h.invalid/y");
+    assert_eq!(s.app.items.len(), 4);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn site_settings_apply_to_new_downloads() {
+    let srv = rdm_testserver::TestServer::start(slow_server()).await;
+    let mut s = setup(&["--allow-private"]);
+    let to = s.dir.join("site");
+    send(&mut s.app, "/site 127.0.0.1 limit 1M");
+    send(&mut s.app, "/site 127.0.0.1 connections 2");
+    send(&mut s.app, &format!("/site 127.0.0.1 dir {}", to.display()));
+    assert!(screen(&mut s.app, 160, 40).contains("at most 2 connections, 1.0 MiB/s each"));
+    send(&mut s.app, &srv.file_url());
+    let e = &s.app.item(1).unwrap().entry;
+    assert_eq!((e.options.limit, &e.dir), (Some(1 << 20), &to));
+    send(&mut s.app, "/pause 1");
+    until_done(&mut s, 1).await;
+    send(&mut s.app, "/site 127.0.0.1 off");
+    assert!(s.app.lib.sites().0.is_empty());
+    send(&mut s.app, "/site 127.0.0.1 speed fast");
+    assert!(screen(&mut s.app, 120, 40).contains("invalid rate"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_schedule_pauses_and_goes_on() {
+    use crate::library::schedule::{Action, Rule};
+    let srv = rdm_testserver::TestServer::start(slow_server()).await;
+    let mut s = setup(&["--allow-private"]);
+    send(&mut s.app, &srv.file_url());
+    assert!(s.app.running.contains_key(&1));
+    let all_day = Rule {
+        action: Action::Pause,
+        from: 0,
+        to: 24 * 60,
+        days: 0x7f,
+    };
+    s.app.set_schedule(queue::ScheduleChange::Add(all_day)).unwrap();
+    drain(&mut s, |a| a.running.is_empty()).await;
+    assert_eq!(s.app.waiting(), [1]);
+    // New ones wait as well.
+    send(&mut s.app, &srv.url("/file/b.bin"));
+    assert_eq!(s.app.waiting(), [1, 2]);
+    let out = screen(&mut s.app, 140, 40);
+    assert!(out.contains("waiting for the schedule"), "{out}");
+    assert!(out.contains("1. pause 00:00-24:00 every day"), "{out}");
+    send(&mut s.app, "/schedule off");
+    assert_eq!(s.app.running.len(), 2);
+    send(&mut s.app, "/pause all");
+    drain(&mut s, |a| a.running.is_empty()).await;
+}
+
+/// With the service running, this window only queues and asks.
+#[tokio::test]
+async fn with_the_service_the_window_leaves_the_work_to_it() {
+    let mut s = setup(&[]);
+    let service = Library::at(s.app.lib.dir().to_owned()).unwrap().as_service();
+    let _claim = service.claim_service().unwrap().unwrap();
+    s.app.reload();
+    send(&mut s.app, "https://h.invalid/a.bin");
+    assert!(s.app.running.is_empty());
+    assert_eq!(service.waiting(&service.load().unwrap()), [1]);
+    assert!(screen(&mut s.app, 120, 40).contains("service on"));
+
+    // The service takes it and reports progress.
+    let t = crate::library::Tracker::resume(&service, 1, None, Options::default()).unwrap();
+    t.started("a.bin", Some(1000)).unwrap();
+    let live = crate::library::service::Live {
+        downloaded: 500,
+        speed: 2048.0,
+        ..Default::default()
+    };
+    service.save_live(&[(1, live)].into()).unwrap();
+    s.app.reload();
+    let out = screen(&mut s.app, 140, 40);
+    assert!(
+        out.contains("#1 Downloading a.bin") && out.contains("50.0%"),
+        "{out}"
+    );
+    assert!(out.contains("2.0 KiB/s"), "{out}");
+
+    send(&mut s.app, "/limit 1 1M");
+    send(&mut s.app, "/link 1 https://h.invalid/new");
+    send(&mut s.app, "/pause 1");
+    assert_eq!(
+        service.take_controls(|id| id == 1),
+        [
+            Control::SetLimit {
+                id: 1,
+                limit: Some(1 << 20)
+            },
+            Control::Relink {
+                id: 1,
+                url: "https://h.invalid/new".into()
+            },
+            Control::Pause { id: 1 },
+        ]
+    );
+    t.finish(&Ok(s.dir.join("a.bin")));
+    s.app.reload();
+    assert!(screen(&mut s.app, 140, 40).contains("#1 Finished a.bin"));
+
+    // Quitting pauses nothing.
+    send(&mut s.app, "https://h.invalid/b.bin");
+    s.app.quit();
+    assert_eq!(service.waiting(&service.load().unwrap()), [2]);
+}
+
+#[tokio::test]
+async fn settings_other_programs_changed_are_kept() {
+    let mut s = setup(&[]);
+    let mut p = s.app.lib.prefs();
+    p.service = Some(true);
+    s.app.lib.save_prefs(&p).unwrap();
+    send(&mut s.app, "/notify off");
+    send(&mut s.app, "/max 5");
+    let p = s.app.lib.prefs();
+    assert_eq!(
+        (p.service, p.notify, p.max_active),
+        (Some(true), Some(false), Some(5))
+    );
+}

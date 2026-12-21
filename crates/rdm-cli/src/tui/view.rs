@@ -59,8 +59,12 @@ pub(super) fn render(app: &mut App, f: &mut Frame) {
     let menu = {
         let app = &*app;
         let mut panel: Vec<&Item> = app.unfinished().collect();
-        // Running ones first, then by number.
-        panel.sort_by_key(|i| (!app.running.contains_key(&i.entry.id), i.entry.id));
+        // Running ones first, then the queue in its order, then by number.
+        panel.sort_by_key(|i| {
+            let running = app.running.contains_key(&i.entry.id) || app.in_service(i.entry.id);
+            let place = i.entry.queue.filter(|_| !running).unwrap_or(i64::MAX);
+            (!running, place, i.entry.id)
+        });
         if shown > 0 {
             render_panel(app, f, panel_area, &panel, app.panel_scroll, shown);
         }
@@ -256,7 +260,10 @@ fn panel_row(it: &Item, run: Option<&Run>, queued: bool, width: usize, tick: u64
         _ => String::new(),
     };
     // A retry message replaces the status word while it is fresh.
-    let tail = run.and_then(|r| r.note.clone()).unwrap_or(label);
+    let tail = run
+        .and_then(|r| r.note.clone())
+        .or_else(|| it.note.clone())
+        .unwrap_or(label);
 
     // Columns after the name, narrowest screens first.
     let wide = width >= 100;
@@ -306,6 +313,9 @@ pub(super) fn status_label(it: &Item, run: Option<&Run>) -> (String, Color) {
         return ("downloading".into(), Color::Green);
     }
     match it.status {
+        Status::Downloading if it.entry.service && it.entry.queue.is_some() => {
+            ("downloading".into(), Color::Green)
+        }
         Status::Downloading if it.entry.source == Source::Browser => ("in browser".into(), Color::Cyan),
         Status::Downloading => ("other window".into(), Color::Cyan),
         Status::Paused => ("paused".into(), Color::Yellow),
@@ -330,6 +340,17 @@ fn render_input(app: &App, f: &mut Frame, area: Rect) {
     let inner = block.inner(area);
     f.render_widget(block, area);
 
+    if let Some(Pending::Links(links)) = &app.pending {
+        let line = Line::from(vec![
+            Span::styled(
+                format!(" Download these {} links? ", links.len()),
+                Style::new().fg(Color::Yellow),
+            ),
+            Span::styled("y", Style::new().add_modifier(Modifier::BOLD)),
+            Span::styled(" yes / any key no", dim()),
+        ]);
+        return f.render_widget(Paragraph::new(line), inner);
+    }
     if let Some(Pending::Delete(id)) = &app.pending {
         let it = app.item(*id);
         let name = it.map(|i| i.entry.display_name()).unwrap_or_default();
@@ -460,7 +481,12 @@ fn render_status(app: &App, f: &mut Frame, area: Rect) {
         .map(|b| format!("limit {}/s", human(b as f64)))
         .unwrap_or_else(|| "no limit".into());
     let right_text = format!(
-        "{} · {} conn · {limit} ",
+        "{}{} · {} conn · {limit} ",
+        match (app.held, app.uses_service()) {
+            (true, _) => "waiting for the schedule · ",
+            (_, true) => "service on · ",
+            _ => "",
+        },
         short_path(&app.dir, (area.width as usize / 2).max(12)),
         app.connections
     );

@@ -16,6 +16,7 @@ mod exec;
 mod log;
 mod queue;
 mod remote;
+mod service;
 mod update;
 mod view;
 
@@ -30,11 +31,13 @@ use crossterm::event::{self, Event as Term, KeyCode, KeyEvent, KeyEventKind, Key
 use ratatui::DefaultTerminal;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use rdm_core::{Downloader, Error, Event, JobControl, Request};
+use rdm_core::{Downloader, Error, Event, JobControl};
 use tokio::sync::mpsc;
 
+pub(crate) use self::command::is_web_url;
 use self::command::{COMMANDS, Command, Target};
 use self::composer::Composer;
+pub(crate) use self::queue::DEFAULT_MAX_ACTIVE;
 use crate::library::{Busy, Claim, Control, Entry, Library, Options, Prefs, Source, Status, Tracker};
 use crate::{Args, engine_config, human};
 
@@ -53,6 +56,8 @@ enum Msg {
     Clipboard(String),
     /// The answer to "is there a newer rdm?".
     Update(update::Check),
+    /// The background service was started, or why not.
+    Service(Result<(), String>),
 }
 
 pub async fn run(args: Args) -> Result<()> {
@@ -86,6 +91,9 @@ pub async fn run(args: Args) -> Result<()> {
     let mut app = App::new(lib, dl, tx, &args);
     clipboard::watch(app.tx.clone(), stop.clone(), app.clip_on.clone());
     app.check_for_update(false);
+    app.wake_service();
+    app.follow_schedule();
+    app.resume_queue();
     let mut terminal = ratatui::init();
     // Mouse reports give the wheel to the log, panel and menu. Text can
     // still be selected with Shift held while dragging.
@@ -117,6 +125,9 @@ struct Run {
     /// The latest retry message, shown in the panel.
     note: Option<String>,
     pausing: bool,
+    /// Paused by the schedule or by closing rdm: it keeps its place in the
+    /// queue and goes on later.
+    for_now: bool,
     /// Start again with this link once the pause completes.
     relink: Option<String>,
     started: Instant,
@@ -132,11 +143,15 @@ struct Item {
     elsewhere: bool,
     bytes: Option<u64>,
     speed: f64,
+    /// The latest retry message of a download the service runs.
+    note: Option<String>,
 }
 
 /// A question waiting for y/n in the prompt.
 enum Pending {
     Delete(u64),
+    /// Several links pasted together.
+    Links(Vec<String>),
 }
 
 struct App {
@@ -169,9 +184,19 @@ struct App {
     /// Downloads already seen, to announce new ones from the browser.
     /// None until the first load, whose downloads are not news.
     seen_ids: Option<std::collections::HashSet<u64>>,
-    /// Downloads waiting for a free slot, in order, with a new link if
-    /// one was given.
-    queue: std::collections::VecDeque<(u64, Option<String>)>,
+    schedule: Vec<crate::library::schedule::Rule>,
+    /// The schedule says not to download now.
+    held: bool,
+    /// The limit the schedule sets for all downloads together.
+    schedule_limit: Option<u32>,
+    /// The background service is running.
+    service: bool,
+    /// It is being started; downloads wait for it.
+    service_starting: bool,
+    allow_private: bool,
+    /// The service's downloads when last looked, to tell what became of
+    /// them.
+    followed: HashMap<u64, service::Followed>,
     /// Downloads this window runs at once; 0 is no limit.
     max_active: usize,
     /// Browser downloads the host was asked to resume, and until when to
@@ -246,7 +271,13 @@ impl App {
             last_reload: Instant::now() - Duration::from_secs(10),
             _open: open,
             seen_ids: None,
-            queue: Default::default(),
+            schedule: Vec::new(),
+            held: false,
+            schedule_limit: None,
+            service: false,
+            service_starting: false,
+            allow_private: args.allow_private,
+            followed: HashMap::new(),
             max_active: 0,
             handoffs: HashMap::new(),
             offer: None,
@@ -258,11 +289,15 @@ impl App {
         };
         app.clip_on
             .store(app.prefs.clipboard.unwrap_or(true), Ordering::Relaxed);
+        app.schedule = app.prefs.schedule.clone();
         app.max_active = app.prefs.max_active.unwrap_or(queue::DEFAULT_MAX_ACTIVE);
         app.reload();
         // Everything already in the list is old news.
         app.seen_ids = Some(app.items.iter().map(|i| i.entry.id).collect());
         app.welcome();
+        if let Err(e) = app.lib.load_sites() {
+            app.warn(format!("The site settings aren't used: {e:#}"), &[]);
+        }
         app
     }
 
@@ -280,6 +315,9 @@ impl App {
             }
             if self.last_reload.elapsed() >= Duration::from_secs(1) {
                 self.reload();
+                self.follow_schedule();
+                // Changed here, or the service just ended.
+                self.start_queued();
             }
             self.check_handoffs();
             if let Some(t) = self.quitting
@@ -310,6 +348,8 @@ impl App {
             Err(e) => return self.hint(format!("cannot read the download list: {e:#}")),
         };
         let now = std::time::SystemTime::now();
+        self.service = self.lib.service_running();
+        let mut live = self.lib.live();
         let mut items: Vec<Item> = list
             .downloads
             .into_iter()
@@ -321,11 +361,26 @@ impl App {
                         elsewhere: false,
                         bytes: Some(r.downloaded),
                         speed: r.speed,
+                        note: None,
                         entry,
                     };
                 }
                 let status = self.lib.effective(&entry);
                 let elsewhere = status == Status::Downloading;
+                if elsewhere && let Some(l) = live.remove(&id) {
+                    self.seen.remove(&id);
+                    return Item {
+                        status,
+                        elsewhere,
+                        bytes: Some(l.downloaded),
+                        speed: l.speed,
+                        note: l.note,
+                        entry: Entry {
+                            total: l.total.or(entry.total),
+                            ..entry
+                        },
+                    };
+                }
                 let saved = if status == Status::Done {
                     None
                 } else {
@@ -351,12 +406,14 @@ impl App {
                     elsewhere,
                     bytes,
                     speed,
+                    note: None,
                 }
             })
             .collect();
         items.sort_by_key(|i| i.entry.id);
         self.items = items;
         self.announce_new();
+        self.follow_service();
     }
 
     /// Logs downloads that appeared in the list from elsewhere, such as a
@@ -396,13 +453,21 @@ impl App {
     }
 
     fn save_prefs(&mut self) {
-        self.prefs = Prefs {
-            dir: Some(self.dir.clone()),
-            limit: self.limit,
-            connections: Some(self.connections),
-            max_active: Some(self.max_active),
-            ..self.prefs.clone()
-        };
+        let (dir, limit, connections, max) =
+            (self.dir.clone(), self.limit, self.connections, self.max_active);
+        self.change_prefs(|p| {
+            p.dir = Some(dir);
+            p.limit = limit;
+            p.connections = Some(connections);
+            p.max_active = Some(max);
+        });
+    }
+
+    /// Changes saved settings, starting from what is saved now: the
+    /// background service and the browser host change some too.
+    fn change_prefs(&mut self, f: impl FnOnce(&mut Prefs)) {
+        self.prefs = self.lib.prefs();
+        f(&mut self.prefs);
         if let Err(e) = self.lib.save_prefs(&self.prefs) {
             self.warn(format!("Couldn't save settings: {e:#}"), &[]);
         }

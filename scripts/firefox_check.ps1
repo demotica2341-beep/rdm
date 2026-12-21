@@ -47,6 +47,7 @@ try {
     # The host Firefox starts gets a download list and settings of its own.
     '{"downloadDir": "' + ("$work\dl" -replace '\\', '\\') + '"}' | Set-Content "$work\host.json" -Encoding ascii
     $env:RDM_HOME = "$work\home"
+    $env:RDM_NO_NOTIFY = "1"
     $env:RDM_HOST_CONFIG = "$work\host.json"
     $before = @(Get-Process rdm-host -ErrorAction SilentlyContinue | ForEach-Object Id)
     $run = Start-Process -FilePath $webext -PassThru -WindowStyle Hidden `
@@ -79,7 +80,7 @@ try {
     }
 } finally {
     Pop-Location
-    Remove-Item Env:RDM_HOME, Env:RDM_HOST_CONFIG -ErrorAction SilentlyContinue
+    Remove-Item Env:RDM_HOME, Env:RDM_NO_NOTIFY, Env:RDM_HOST_CONFIG -ErrorAction SilentlyContinue
     Start-Sleep -Seconds 1
     Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
 }

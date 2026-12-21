@@ -15,7 +15,8 @@
 [Commands](docs/commands.md) ·
 [User guide (PDF)](docs/rdm-user-guide.pdf) ·
 [Roadmap](#roadmap) ·
-[Contributing](CONTRIBUTING.md)
+[Contributing](CONTRIBUTING.md) ·
+[Changelog](CHANGELOG.md)
 
 </div>
 
@@ -28,7 +29,7 @@ downloads to it.
 
 ```text
 ╭────────────────────────────────────────────────────────╮
-│ ✻ Welcome to rdm  v0.2.5                               │
+│ ✻ Welcome to rdm  v0.3.0                               │
 │                                                        │
 │ Paste a link and press Enter to download it.           │
 │ Type / for commands, /help for keys.                   │
@@ -89,9 +90,20 @@ downloads to it.
 **In control**
 - Speed limits per download or for everything, changeable while a download
   runs.
-- A queue: up to three downloads run at once and the rest wait their turn.
+- A queue that survives closing rdm: up to three downloads run at once, the
+  rest wait their turn, and `/move` reorders them.
+- Many links at once: several on the command line, a text file, or pasted
+  together.
+- A schedule: download only at night, pause during work, or slow down at set
+  times.
+- Settings for single sites: a connection cap, speed limit and folder.
 - SHA-256 checks, size limits, and front-to-back mode for watching a video
   while it downloads.
+
+**Works unattended**
+- An optional background service goes on downloading with every window and the
+  browser closed, and can start when you log in.
+- Desktop notifications when a download finishes, fails or needs a new link.
 
 **A terminal download manager**
 - Run `rdm` with no link: an activity log, a live downloads panel and a
@@ -165,6 +177,7 @@ Chromium, Edge, Brave and Firefox.
 rdm https://example.com/big.iso                    # into the current folder
 rdm https://example.com/big.iso -o D:\Downloads    # into a folder
 rdm https://example.com/big.iso --limit 2M -c 8    # 2 MiB/s, 8 connections
+rdm -i links.txt -o D:\Downloads                   # every link in a file
 ```
 
 Press **Ctrl-C** to pause; run the same command again to resume. If the link
@@ -184,7 +197,10 @@ Paste a link and press Enter. Type `/` for commands or `/help` for keys:
 | `/pause [#\|all]`, `/resume [#\|all]` | Pause or resume |
 | `/limit 3 2M` | Change download #3's speed now |
 | `/link 3 <new link>` | Continue #3 with a fresh link |
-| `/max 2` | Run two at a time; the rest queue |
+| `/max 2`, `/move 5 top` | Run two at a time; put #5 first in the queue |
+| `/service on` | Go on downloading with rdm and the browser closed |
+| `/schedule run 23:00-07:00` | Download only at night |
+| `/site example.com connections 2` | Settings for one site |
 | `/list`, `/delete 3`, `/dir` | List, delete, set the folder |
 | `/update`, `/update auto on` | Update rdm now, or let it update itself |
 
@@ -223,6 +239,8 @@ let path = job.wait().await?;
 | [Command reference](docs/commands.md) | Every option of `rdm`, `rdm-host` and `rdm-testserver`, keys, settings and exit codes |
 | [Examples](docs/examples.md) | Ready-to-copy commands |
 | [User guide (PDF)](docs/rdm-user-guide.pdf) | All of the above as a printable document |
+| [Engine design](docs/engine-design.md) | The original plan of the download engine |
+| [Benchmarks](bench/RESULTS.md) | Speed, CPU and memory next to curl |
 | [Changelog](CHANGELOG.md) | What changed in each release |
 
 ## How it works
@@ -250,6 +268,7 @@ rebinding can't reach your local network, and every redirect is checked again.
 | [`crates/rdm-cli`](crates/rdm-cli) | The `rdm` command and the terminal download manager |
 | [`crates/rdm-host`](crates/rdm-host) | `rdm-host`, the program browsers start to hand downloads to rdm |
 | [`crates/rdm-library`](crates/rdm-library) | The download list shared by the three above |
+| [`crates/rdm-sign`](crates/rdm-sign) | Signs releases. For whoever publishes rdm |
 | [`crates/rdm-testserver`](crates/rdm-testserver) | A mock server whose misbehaviour tests can script |
 | [`extension/`](extension) | The browser extension (plain JavaScript, no build step) |
 | [`docs/`](docs) | User documentation and the PDF guide's generator |
@@ -265,24 +284,16 @@ welcome.
       addons.mozilla.org, so no Developer mode is needed and Firefox keeps it.
 - [ ] Code-sign the Windows programs, so Windows doesn't warn before running
       them.
-- [ ] Sign releases, so `rdm update` can prove a download came from this
-      project.
+- [ ] Turn on release signing (built, waiting for the project's key), so
+      `rdm update` can prove a download came from this project.
 - [ ] Packages for `winget` and Scoop.
 - [ ] A Linux installer and desktop testing; macOS builds.
-- [ ] An "update available" notice in the browser popup.
 
 **Features**
-- [ ] A background service, so downloads keep going with no window open and
-      start with Windows.
-- [ ] Scheduling: start or pause at set times, and speed limits by time of
-      day.
-- [ ] Per-site settings, such as a connection cap for sites that block many
-      connections.
 - [ ] Upload finished downloads straight to Google Drive.
 - [ ] Mirrors: fetch one file from several servers at once.
 - [ ] Video streams (HLS `.m3u8`): download every piece into one file.
 - [ ] Site plugins that turn a file-hosting page into a direct link.
-- [ ] Desktop notifications when a download finishes or its link expires.
 - [ ] Remote control of your downloads from your phone or another computer.
 - [ ] Light theme and more layout options in the terminal manager.
 
@@ -292,6 +303,8 @@ welcome.
   `Last-Modified`) can't be resumed safely, so that download starts over.
 - A server without range support gets one connection, which restarts from
   zero if interrupted.
+- Browser downloads interrupted by restarting the PC wait for you to resume
+  them in the browser: rdm never saves the login cookies they need.
 - A download that answers a submitted form (`POST`) stays with the browser.
 - In Firefox the extension is a temporary add-on until it is published.
 - CI runs on Windows and Linux; macOS isn't tested.
@@ -299,7 +312,9 @@ welcome.
 ## Contributing
 
 Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to
-build, which checks to run, and what a good change looks like. In short:
+build, which checks to run, and what a good change looks like. Found a bug or
+have an idea? [Open an issue](https://github.com/demotica2341-beep/rdm/issues/new/choose).
+Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md). In short:
 
 ```text
 cargo fmt --all

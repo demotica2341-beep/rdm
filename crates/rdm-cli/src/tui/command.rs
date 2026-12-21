@@ -2,6 +2,10 @@
 
 use std::path::PathBuf;
 
+use super::queue::ScheduleChange;
+use super::service::{ServiceChange, SiteChange, parse_site};
+use crate::library::queue::Place;
+
 /// One slash command, as listed in the menu and in `/help`.
 pub struct Spec {
     pub name: &'static str,
@@ -15,7 +19,7 @@ pub const COMMANDS: &[Spec] = &[
     Spec {
         name: "/get",
         args: "<link> [folder]",
-        about: "Download a link (same as pasting it)",
+        about: "Download a link, or several (same as pasting them)",
         aliases: &["/add", "/download"],
     },
     Spec {
@@ -85,6 +89,36 @@ pub const COMMANDS: &[Spec] = &[
         aliases: &[],
     },
     Spec {
+        name: "/move",
+        args: "<#> <place>",
+        about: "Reorder the queue: top, bottom, up, down or a number",
+        aliases: &[],
+    },
+    Spec {
+        name: "/schedule",
+        args: "[rule|off]",
+        about: "When downloads run: run 23:00-07:00, pause 9-17 weekdays, limit 1M 18-22",
+        aliases: &[],
+    },
+    Spec {
+        name: "/site",
+        args: "[site] [setting]",
+        about: "Settings for one site: connections 2, limit 2M, dir D:\\Folder, off",
+        aliases: &["/sites"],
+    },
+    Spec {
+        name: "/service",
+        args: "[on|off|login]",
+        about: "Go on downloading with rdm closed; login on|off starts it with the PC",
+        aliases: &["/daemon"],
+    },
+    Spec {
+        name: "/notify",
+        args: "[on|off]",
+        about: "Desktop notifications when a download ends",
+        aliases: &["/notifications"],
+    },
+    Spec {
         name: "/connections",
         args: "[n]",
         about: "Show or set connections per new download",
@@ -137,6 +171,15 @@ pub enum Command {
         url: String,
         dir: Option<PathBuf>,
     },
+    DownloadMany(Vec<String>),
+    Move {
+        id: u64,
+        place: Place,
+    },
+    Schedule(ScheduleChange),
+    Service(ServiceChange),
+    Site(SiteChange),
+    Notify(Option<bool>),
     List,
     Pause(Target),
     Resume(Target),
@@ -170,6 +213,16 @@ pub enum Command {
 pub fn is_web_url(s: &str) -> bool {
     let l = s.to_ascii_lowercase();
     (l.starts_with("http://") || l.starts_with("https://")) && l.len() > 8 && !s.contains(char::is_whitespace)
+}
+
+/// `on`, `off`, or nothing.
+fn on_off(s: &str) -> Option<Option<bool>> {
+    match s.to_ascii_lowercase().as_str() {
+        "" => Some(None),
+        "on" | "yes" => Some(Some(true)),
+        "off" | "no" => Some(Some(false)),
+        _ => None,
+    }
 }
 
 /// Splits off the first word.
@@ -227,12 +280,28 @@ fn link(url: &str) -> Result<String, String> {
 }
 
 fn download(rest: &str) -> Result<Command, String> {
+    let words: Vec<&str> = rest.split_whitespace().collect();
+    if words.len() > 1 && words.iter().all(|w| is_web_url(w)) {
+        return Ok(Command::DownloadMany(
+            words.into_iter().map(str::to_owned).collect(),
+        ));
+    }
     let (url, dir) = first_word(rest);
     let url = link(url)?;
     let dir = unquote(dir);
     Ok(Command::Download {
         url,
         dir: (!dir.is_empty()).then(|| PathBuf::from(dir)),
+    })
+}
+
+fn place(s: &str) -> Option<Place> {
+    Some(match s.to_ascii_lowercase().as_str() {
+        "top" | "first" => Place::Top,
+        "bottom" | "last" => Place::Bottom,
+        "up" => Place::Up,
+        "down" => Place::Down,
+        n => Place::Nth(n.parse().ok().filter(|&n| n > 0)?),
     })
 }
 
@@ -299,12 +368,23 @@ pub fn parse(line: &str) -> Result<Command, String> {
             }
         }
         "/max" => Ok(Command::Max(opt())),
-        "/clipboard" => match rest.to_ascii_lowercase().as_str() {
-            "" => Ok(Command::Clipboard(None)),
-            "on" | "yes" => Ok(Command::Clipboard(Some(true))),
-            "off" | "no" => Ok(Command::Clipboard(Some(false))),
-            _ => Err(usage()),
-        },
+        "/move" => {
+            let (id, to) = first_word(rest);
+            match place(to) {
+                Some(place) if !id.is_empty() => Ok(Command::Move {
+                    id: number(id)?,
+                    place,
+                }),
+                _ => Err("Usage: /move <#> top|bottom|up|down, or a place such as 2".into()),
+            }
+        }
+        "/schedule" => ScheduleChange::parse(rest).map(Command::Schedule),
+        "/service" => ServiceChange::parse(rest)
+            .map(Command::Service)
+            .ok_or_else(|| "Usage: /service on|off, or /service login on|off".into()),
+        "/site" => parse_site(rest).map(Command::Site),
+        "/notify" => on_off(rest).map(Command::Notify).ok_or_else(usage),
+        "/clipboard" => on_off(rest).map(Command::Clipboard).ok_or_else(usage),
         "/update" => {
             let words: Vec<String> = rest.split_whitespace().map(str::to_ascii_lowercase).collect();
             match words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
@@ -414,6 +494,45 @@ mod tests {
         assert_eq!(parse("/update AUTO off"), Ok(Command::AutoUpdate(Some(false))));
         assert!(parse("/update auto maybe").is_err());
         assert!(parse("/update now").is_err());
+        assert_eq!(
+            parse("/move #3 top"),
+            Ok(Command::Move {
+                id: 3,
+                place: Place::Top
+            })
+        );
+        assert_eq!(
+            parse("/move 3 2"),
+            Ok(Command::Move {
+                id: 3,
+                place: Place::Nth(2)
+            })
+        );
+        for bad in [
+            "/move",
+            "/move 3",
+            "/move top",
+            "/move 3 0",
+            "/service maybe",
+            "/schedule sometimes",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+        assert_eq!(
+            parse("/service login on"),
+            Ok(Command::Service(ServiceChange::Login(true)))
+        );
+        assert!(matches!(
+            parse("/schedule limit 1M 9-17 weekdays"),
+            Ok(Command::Schedule(ScheduleChange::Add(_)))
+        ));
+        assert_eq!(
+            parse("https://a/1 https://b/2"),
+            Ok(Command::DownloadMany(vec![
+                "https://a/1".into(),
+                "https://b/2".into()
+            ]))
+        );
         assert_eq!(parse("/dir"), Ok(Command::Dir(None)));
         assert_eq!(parse("/exit"), Ok(Command::Quit));
         assert!(parse("/nope").is_err());

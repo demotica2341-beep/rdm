@@ -209,7 +209,11 @@ async fn stream_single(
                 return Err(Error::from_reqwest(e));
             }
             Ok(Some(Ok(chunk))) => {
-                worker::throttle(&ctx.limiters, &ctx.rate, chunk.len()).await;
+                tokio::select! {
+                    biased;
+                    _ = ctx.stop.cancelled() => return Err(Error::Cancelled),
+                    _ = worker::throttle(&ctx.global, &ctx.rate, chunk.len()) => {}
+                }
                 ctx.received.fetch_add(chunk.len() as u64, Ordering::Relaxed);
                 buf.extend_from_slice(&chunk);
                 let total = *pos + buf.len() as u64;

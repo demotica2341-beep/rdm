@@ -25,7 +25,7 @@ line = srv.stdout.readline().strip()
 print("server:", line)
 url = line.split()[1]
 
-env = dict(os.environ, RDM_HOST_CONFIG=cfg, RDM_HOME=os.path.join(work, "home"))
+env = dict(os.environ, RDM_NO_NOTIFY="1", RDM_HOST_CONFIG=cfg, RDM_HOME=os.path.join(work, "home"))
 host = subprocess.Popen([host_exe, "chrome-extension://pknafknpfgklbjopbclhcoadpjdkpngi/"],
                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
 

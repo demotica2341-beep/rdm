@@ -4,15 +4,25 @@ description = "The saved download list shared by the rdm command line, TUI and b
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
 anyhow = "1.0.104"
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 dirs = "6"
-rdm-core = { version = "0.2.5", path = "../rdm-core" }
+minisign-verify = "0.3.2"
+notify-rust = "4.19.1"
+rdm-core = { version = "0.3.0", path = "../rdm-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+url = "2.5.9"
 zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
+minisign = "0.11.0"
 tempfile = "3.27.0"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros"] }
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation"] }
+winreg = "0.55"

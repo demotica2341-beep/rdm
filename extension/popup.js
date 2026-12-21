@@ -270,6 +270,16 @@ function renderStatus() {
   if (host?.error) hint.append(el("div", "err", host.error));
 }
 
+/** "rdm 0.4.0 is available" with an Install button. */
+function renderUpdate(update) {
+  $("update").hidden = !update || !host?.connected;
+  if (!update) return;
+  $("update-text").textContent = update.installing
+    ? `Installing rdm ${update.version}…`
+    : `rdm ${update.version} is available`;
+  $("install-update").disabled = update.installing;
+}
+
 async function render() {
   const { jobs = {}, capture, openTui, sendDir } = await chrome.storage.local.get([
     "jobs",
@@ -277,10 +287,12 @@ async function render() {
     "openTui",
     "sendDir",
   ]);
-  ({ host } = await chrome.storage.session.get("host"));
+  const session = await chrome.storage.session.get(["host", "update"]);
+  host = session.host;
   $("capture").checked = capture !== false;
   $("open-tui").checked = openTui === true;
   renderStatus();
+  renderUpdate(session.update);
   renderFolders(sendDir);
   renderJobs(jobs);
 }
@@ -345,6 +357,10 @@ async function setUp() {
   $("capture").addEventListener("change", (e) => chrome.storage.local.set({ capture: e.target.checked }));
   $("open-tui").addEventListener("change", (e) => chrome.storage.local.set({ openTui: e.target.checked }));
   $("open-rdm").addEventListener("click", () => command("openTui"));
+  $("install-update").addEventListener("click", async () => {
+    const r = await command("installUpdate");
+    if (r && r.ok === false) showNotice(r.error, true);
+  });
   $("clear").addEventListener("click", () => command("clear"));
 
   // Ready for Ctrl-V as soon as the popup opens.

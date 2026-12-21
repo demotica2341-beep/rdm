@@ -1300,3 +1300,63 @@ async fn a_limited_download_shows_a_steady_speed() {
         max / 1048576.0
     );
 }
+
+/// The limit shared by all jobs can change while they run.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_shared_limit_changes_while_downloading() {
+    let srv = TestServer::start(Behavior::sized(8 << 20)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = cfg();
+    c.global_rate_limit = NonZeroU32::new(256 << 10);
+    let d = dl(c);
+    let t = Instant::now();
+    let (_control, _rx, handle) = d.start(Request::new(srv.file_url(), dir.path())).into_parts();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!handle.is_finished(), "8 MiB came through a 256 KiB/s limit");
+    d.set_global_rate_limit(None);
+    let path = handle.await.unwrap().unwrap();
+    assert_eq!(sha_file(&path), srv.sha256());
+    assert!(t.elapsed() < Duration::from_secs(15), "{:?}", t.elapsed());
+}
+
+/// Two downloads from one site, capped at 2, never use more than 2
+/// connections between them, even with the adaptive controller on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_cap_is_shared_by_a_site() {
+    let srv = TestServer::start(Behavior::sized(12 << 20)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = cfg();
+    c.adaptive = true;
+    c.adapt_interval = Duration::from_millis(100);
+    let d = dl(c);
+    let mut jobs = Vec::new();
+    for name in ["a.bin", "b.bin"] {
+        let mut req = Request::new(srv.file_url(), dir.path())
+            .file_name(name)
+            .rate_limit(NonZeroU32::new(6 << 20).unwrap())
+            .connections(8);
+        req.max_connections = Some(2);
+        jobs.push(d.start(req).into_parts());
+    }
+    let (mut a, mut b) = (0, 0);
+    let mut most = 0;
+    let (ja, jb) = {
+        let mut it = jobs.into_iter();
+        (it.next().unwrap(), it.next().unwrap())
+    };
+    let (mut ra, mut rb) = (ja.1, jb.1);
+    loop {
+        tokio::select! {
+            Some(e) = ra.recv() => if let Event::Progress(p) = e { a = p.connections },
+            Some(e) = rb.recv() => if let Event::Progress(p) = e { b = p.connections },
+            else => break,
+        }
+        most = most.max(a).max(b);
+    }
+    assert!(most <= 2, "one download used {most} connections");
+    assert_eq!(sha_file(&ja.2.await.unwrap().unwrap()), srv.sha256());
+    assert_eq!(sha_file(&jb.2.await.unwrap().unwrap()), srv.sha256());
+    // The two probes may overlap the two transfers for a moment.
+    let at_once = srv.stats().max_active.load(Ordering::Relaxed);
+    assert!(at_once <= 4, "{at_once} connections at once");
+}

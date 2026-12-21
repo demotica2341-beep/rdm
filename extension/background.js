@@ -142,16 +142,24 @@ function onHostMessage(m) {
       lastError = null;
       retryMs = 2000;
       publishStatus();
+      // The engine says again if there is still a newer one.
+      chrome.storage.session.set({ update: null });
       reloadTarget = m.version;
       maybeReload();
       break;
     case "updated":
       // rdm installed a newer version. Reloading picks up the new
       // extension files and starts the new rdm-host.
+      chrome.storage.session.set({ update: null });
+      notice(`rdm ${m.version} is installed. The browser uses it from its next start.`);
       if (m.extension) {
         reloadTarget = m.version;
         maybeReload();
       }
+      break;
+    case "updateAvailable":
+      // Shown in the popup until it is installed or the engine is newer.
+      chrome.storage.session.set({ update: { version: m.version, installing: false } });
       break;
     case "folders":
       if (hostInfo) {
@@ -210,7 +218,13 @@ function onHostMessage(m) {
       break;
     case "error":
       console.warn("rdm host:", m.message, id ? `(${id})` : "");
-      if (!id) notice(m.message, true);
+      if (!id) {
+        notice(m.message, true);
+        // If that was the update failing, let the user try again.
+        chrome.storage.session.get("update").then(({ update }) => {
+          if (update?.installing) chrome.storage.session.set({ update: { ...update, installing: false } });
+        });
+      }
       if (id) {
         updateJobs((jobs) => {
           const j = jobs[id];
@@ -416,6 +430,14 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       case "openTui":
         if (!send({ type: "openTui" })) return reply({ ok: false, error: "The rdm engine isn't connected." });
         break;
+      case "installUpdate": {
+        const { update } = await chrome.storage.session.get("update");
+        if (!update || !send({ type: "installUpdate" })) {
+          return reply({ ok: false, error: "The rdm engine isn't connected." });
+        }
+        await chrome.storage.session.set({ update: { ...update, installing: true } });
+        break;
+      }
       case "pause":
         if (j) send({ type: "pause", id: j.id });
         break;

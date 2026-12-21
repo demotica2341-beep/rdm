@@ -26,11 +26,46 @@ impl App {
                 self.add(url, dir);
                 Ok(())
             }
+            Command::DownloadMany(links) => {
+                self.add_many(links);
+                Ok(())
+            }
+            Command::Move { id, place } => self.known(id).and_then(|id| self.move_to(id, place)),
+            Command::Schedule(change) => self.set_schedule(change),
+            Command::Service(change) => self.set_service(change),
+            Command::Site(change) => self.set_site(change),
+            Command::Notify(on) => {
+                self.set_notify(on);
+                Ok(())
+            }
             Command::List => {
                 self.list();
                 Ok(())
             }
-            Command::Pause(t) => self.for_each(t, "pause", |i| i.status == Status::Downloading, Self::pause),
+            Command::Pause(t) => {
+                // Waiting ones first, so none starts in a freed slot.
+                let waiting = self.waiting();
+                if t == Target::All {
+                    for &id in &waiting {
+                        self.unqueue(id);
+                    }
+                    if !waiting.is_empty() {
+                        self.info(
+                            format!("{} waiting download(s) taken out of the queue", waiting.len()),
+                            &[],
+                        );
+                    }
+                }
+                if t == Target::All && !self.items.iter().any(|i| i.status == Status::Downloading) {
+                    if waiting.is_empty() {
+                        Err("Nothing to pause.".into())
+                    } else {
+                        Ok(())
+                    }
+                } else {
+                    self.for_each(t, "pause", |i| i.status == Status::Downloading, Self::pause)
+                }
+            }
             Command::Resume(t) => self.for_each(
                 t,
                 "resume",

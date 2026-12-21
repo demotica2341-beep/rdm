@@ -1,8 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/rdm-core", "crates/rdm-cli", "crates/rdm-host", "crates/rdm-library", "crates/rdm-testserver"]
+members = ["crates/rdm-core", "crates/rdm-cli", "crates/rdm-host", "crates/rdm-library", "crates/rdm-sign", "crates/rdm-testserver"]
 
 [workspace.package]
 edition = "2024"
-version = "0.2.5"
+version = "0.3.0"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/demotica2341-beep/rdm"

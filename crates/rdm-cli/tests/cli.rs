@@ -19,6 +19,7 @@ fn rdm(args: &[&str]) -> Output {
 fn rdm_in(home: &std::path::Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_rdm"))
         .env("RDM_HOME", home)
+        .env("RDM_NO_NOTIFY", "1")
         .args(args)
         .output()
         .expect("run rdm")

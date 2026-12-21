@@ -28,6 +28,16 @@ pages are untrusted:
 - **Credentials.** Cookies and `Authorization` go only to the origin they
   were given for, never to a host a redirect points at. They are never
   written to disk. Resume state stores a hash of the link, not the link.
+- **The background service.** `rdm-host` reaches it over a named pipe with a
+  random name that only the user can write to (a socket with owner-only
+  permissions on Linux). It opens no network port.
+- **Updates.** Everything `rdm update` installs is checked against the
+  release's SHA-256 sums. Once the project has a release key, the sums must
+  also be signed with it, for a version newer than the installed one. The
+  private key is never on GitHub, so access to the GitHub account isn't
+  enough to hand out a changed rdm. Until then
+  (`crates/rdm-library/release-key.pub` holds no key), updates are as safe as
+  that account.
 - **Who can start downloads.** Only the extension ID in the installed
   manifest can start `rdm-host`; the browser enforces this.
 - **Data integrity.** A file that changed on the server is never mixed with

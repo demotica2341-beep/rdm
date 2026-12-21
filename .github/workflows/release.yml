@@ -2,6 +2,7 @@ name: Release
 
 # Push a tag like v0.2.0 to build the programs and publish them as a GitHub
 # Release. A tag with a hyphen (v0.2.0-rc1) is published as a pre-release.
+# With a release key in place, the release is a draft until it is signed.
 #
 #   1. Set `version` in Cargo.toml and extension/manifest.json, update
 #      CHANGELOG.md, commit.
@@ -132,6 +133,15 @@ jobs:
         run: |
           flags=""
           case "$GITHUB_REF_NAME" in *-*) flags="--prerelease" ;; esac
+          # Once rdm has a release key, a release stays a draft until its
+          # SHA256SUMS.txt is signed. See "Releasing" in CONTRIBUTING.md.
+          if grep -qvE '^(untrusted comment:|$)' crates/rdm-library/release-key.pub; then
+            flags="$flags --draft"
+            echo "::notice::Draft made. Sign it with scripts/sign_release.py ${GITHUB_REF_NAME}"
+          fi
+          # The notes are this version's part of CHANGELOG.md.
+          awk -v v="${GITHUB_REF_NAME#v}" '/^## /{on = ($2 == v); next} on' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md || echo "See CHANGELOG.md." > notes.md
           gh release create "$GITHUB_REF_NAME" dist/* \
             --title "rdm ${GITHUB_REF_NAME#v}" \
-            --generate-notes $flags
+            --notes-file notes.md $flags

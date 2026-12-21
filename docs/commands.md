@@ -3,9 +3,11 @@
 ## rdm
 
 ```text
-rdm [OPTIONS] <URL>     download a link
+rdm [OPTIONS] <URL>...  download one link or several
+rdm [OPTIONS] -i <FILE> download the links in a file
 rdm [OPTIONS]           open the download manager
 rdm update [--check]    update rdm to the latest release
+rdm daemon [ACTION]     the background service
 ```
 
 `<URL>` is the http or https address to download. Put it in quotes if it
@@ -28,6 +30,20 @@ serves the same file.
 doesn't exist yet and ends in an extension such as `.iso`, `.rar` or `.zip`.
 Otherwise it's a **folder**. End a path with `\` to force a folder whose name
 contains a dot (`-o "D:\v1.2\"`). With `-n`, `-o` is always a folder.
+
+### Several links
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `<URL> <URL> ...` | Download all of them. | |
+| `-i <FILE>`, `--input` | Also download the links in this file, one a line. Blank lines and lines starting with `#` are skipped; `-` reads standard input. | none |
+| `-j <N>`, `--jobs` | How many download at once (`0`: all). | `/max`, or 3 |
+| `-b`, `--background` | Hand the links to the [background service](#background-service) and return at once. | off |
+
+With several links, `-o` is always a folder, and `--name` and `--sha256`
+can't be used. Each finished file's path is printed on stdout. If some fail,
+the rest still download and the exit code is `1`. Ctrl-C pauses all; the same
+command goes on.
 
 ### Speed and connections
 
@@ -94,13 +110,22 @@ download it (optionally followed by a folder), or type a command:
 | `/limit [rate\|off]` | `/speed` | Show or set the speed limit for new downloads |
 | `/limit <#> <rate\|off>` | `/speed` | Change the speed of one download now, even while it runs |
 | `/max [n\|off]` | | Show or set how many downloads run at once (default 3). The rest wait in a queue |
+| `/move <#> <place>` | | Reorder the queue: `top`, `bottom`, `up`, `down`, or a place such as `2` |
+| `/schedule [rule\|off]` | | Show or set when downloads run (see [Schedule](#schedule)) |
+| `/site [site] [setting]` | `/sites` | Show or change settings for one site (see [Settings for one site](#settings-for-one-site)) |
+| `/service [on\|off]` | `/daemon` | Go on downloading with rdm closed (see [Background service](#background-service)) |
+| `/service login on\|off` | | Start the service when you log in, or not (off by default) |
+| `/notify [on\|off]` | `/notifications` | Desktop notifications when a download finishes, fails or its link expires (on by default) |
 | `/clipboard [on\|off]` | | Offer download links you copy (on by default). `off` stops rdm reading the clipboard |
 | `/update` | | Install a newer rdm now |
 | `/update auto [on\|off]` | | Show, or turn on or off, installing updates by themselves |
 | `/connections [n]` | `/conn` | Show or set connections for new downloads (1 to 64) |
 | `/clear` | `/cls` | Clear the log (the rdm header stays) |
 | `/help` | `/h`, `/?` | Show commands and keys |
-| `/quit` | `/exit`, `/q` | Pause running downloads and exit |
+| `/quit` | `/exit`, `/q` | Pause running downloads and exit. They go on the next time rdm opens |
+
+Paste several links on lines of their own and rdm offers to download them
+all. Several links on one line, separated by spaces, work too.
 
 `#` is the download's number, shown in the panel and in `/list`; `3` and `#3`
 both work. Without a number, a command acts on the only download it fits, or
@@ -128,6 +153,75 @@ The folder, limit and connection count set with `/dir`, `/limit` and
 `/connections`, plus `/max` and `/clipboard`, are saved in `%APPDATA%\rdm\prefs.json`. `-o`, `--limit` and
 `-c` on the command line override them for that session.
 
+### The queue
+
+Downloads that can't start yet wait in a queue, which is saved with the
+download list. Closing rdm keeps it: downloads that were running or waiting
+go on the next time rdm opens, in the same order. A download you `/pause`
+leaves the queue and stays paused.
+
+### Background service
+
+With the service on, downloads go on when every rdm window and the browser
+are closed. Turn it on with `/service on` or:
+
+| Command | Does |
+| --- | --- |
+| `rdm daemon`, `rdm daemon start` | Start the service. The manager and the browser use it from then on, and start it when needed. |
+| `rdm daemon stop` | Pause its downloads, end it, and stop using it. |
+| `rdm daemon status` | Say whether it runs, and how many downloads it has. |
+| `rdm daemon autostart on\|off` | Start it when you log in. Off unless you turn it on. |
+| `rdm daemon run` | Run it in this window, to see its messages. |
+
+The manager works as before: the panel shows the service's downloads, and
+`/pause`, `/limit`, `/link` and `/delete` reach them. `rdm <URL>` still
+downloads in its own window; add `-b` to hand the link to the service.
+
+- After a restart of the PC, the service goes on with its queue. Browser
+  downloads that were running show as paused, because their login cookies are
+  never saved: resume them from the browser.
+- The service uses the network settings in [`host.json`](#rdm-host). A manager
+  opened with `--allow-private` keeps its downloads to itself.
+- After an update, the service restarts itself once it is idle.
+
+### Schedule
+
+| Command | Does |
+| --- | --- |
+| `/schedule` | Show the rules, numbered |
+| `/schedule run 23:00-07:00` | Download only at these times |
+| `/schedule pause 09:00-17:00 weekdays` | Don't download at these times |
+| `/schedule limit 1M 18:00-22:00 sat,sun` | At most 1 MiB/s, all downloads together |
+| `/schedule remove 2`, `/schedule off` | Remove rule 2, or all |
+
+Days are `mon` to `sun`, lists and ranges of them (`mon-fri`, `sat,sun`),
+`weekdays` or `weekends`; without them a rule holds every day. A rule may run
+past midnight and then belongs to the day it starts. With several `run`
+rules, downloads run during any of them. Times are your PC's local time.
+
+The schedule applies to the manager's and the browser's downloads while rdm
+or the browser is open; with the background service on, always. `rdm <URL>`
+in a terminal ignores it.
+
+### Settings for one site
+
+| Command | Does |
+| --- | --- |
+| `/site` | List them |
+| `/site example.com connections 2` | At most 2 connections to the site, for all its downloads together |
+| `/site example.com limit 2M` | Speed limit new downloads from it start with (each) |
+| `/site example.com dir D:\Example` | Folder for new downloads from it |
+| `/site example.com limit off`, `/site example.com off` | Remove one setting, or all |
+
+They cover the site and everything under it (`files.example.com`), and apply
+to the command line, the manager and the browser. The site is the one in the
+link you give rdm, not one it redirects to. A folder, limit or speed you
+choose for a download wins. They are kept in `%APPDATA%\rdm\sites.json`:
+
+```json
+{ "example.com": { "connections": 2, "limit": "2M", "dir": "D:\\Example" } }
+```
+
 ### Downloads from the browser
 
 Downloads sent from the browser extension appear in the manager as *in
@@ -141,14 +235,15 @@ browser when it is open, because only the browser has the login cookies
 
 | Command | Does |
 | --- | --- |
-| `rdm update` | Download the latest release, check it against the release's SHA-256 sums, and replace `rdm`, `rdm-host` and the installed extension folders. |
+| `rdm update` | Download the latest release, check its signature (once releases are signed) and SHA-256 sums, and replace `rdm`, `rdm-host` and the installed extension folders. |
 | `rdm update --check` | Only say whether a newer version exists. |
 
 Once a day the download manager, or the browser connector (`rdm-host`)
 when the browser starts it, looks for a newer version.
 
 - **Automatic updates off** (the default): the manager says a newer version
-  is available; `/update` installs it.
+  is available, and so does the popup of the browser extension; `/update` or
+  the popup's **Install** button installs it.
 - **Automatic updates on** (`/update auto on`, or `"autoUpdate": true` in
   `prefs.json`): the newer version is installed straight away. The programs
   that are running carry on with the old version until they are next
@@ -199,6 +294,7 @@ from <https://rustup.rs>.
 | Toolbar popup, *Save to* | Folder for this download: the download folder, a folder picked before, or *Choose another folder…* (opens a Windows folder window). |
 | Settings ▸ *Download folder ▸ Change…* | Makes a folder you pick in the folder window the default for browser downloads. |
 | Settings ▸ *Open the rdm window when a download starts* | Opens the download manager in a terminal each time you send a download. |
+| Toolbar popup, *rdm … is available* | Shown when there is a newer rdm. **Install** updates rdm. |
 | Toolbar popup, **Open rdm** | Opens the download manager now (unless one is open). Browser downloads show there as *in browser*. |
 | Right-click a link | **Download with rdm** ▸ *Download (default speed)*, *At full speed*, *Limit to …*. |
 | `setup.html` | Opens on first install; shows whether the engine answers and how to install it. Also linked as **Setup** in the popup. |
@@ -262,5 +358,6 @@ It prints the file URL and its SHA-256. Downloading from it needs
 | `cargo test --workspace` | Run all tests (about 60 s). |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Lint. |
 | `cargo fmt --all` | Format the code. |
+| `python scripts/service_check.py` | Check link files, the queue and the background service with the real programs. |
 | `$env:RDM_CRASH_ITERS=100; cargo test -p rdm-cli --test crash -- --nocapture` | Kill and resume a download 100 times. |
 | `cargo test --release -p rdm-core --test perf -- --ignored --nocapture --test-threads=1` | Speed benchmarks. |

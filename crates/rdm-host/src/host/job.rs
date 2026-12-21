@@ -31,24 +31,22 @@ pub(super) struct Job {
     pub(super) id: String,
     pub(super) req: Request,
     pub(super) run: Running,
-    pub(super) dl: Downloader,
-    pub(super) out: Out,
-    pub(super) jobs: Jobs,
-    pub(super) slots: Arc<Semaphore>,
-    pub(super) lib: Option<Library>,
+    pub(super) hub: Hub,
     /// This run's entry in the shared download list, held while it runs.
     pub(super) tracker: Option<Tracker>,
 }
 
 impl Job {
     fn send(&self, msg: Outgoing) {
-        let _ = self.out.send(msg);
+        self.hub.tell(msg);
     }
 
     /// Records the download in the shared list, so the rdm TUI shows it.
     /// Returns false if another rdm window is running the same download.
     fn track(&mut self) -> bool {
-        let Some(lib) = &self.lib else { return true };
+        let Some(lib) = &self.hub.env.library else {
+            return true;
+        };
         let dir = std::path::absolute(&self.req.dest_dir).unwrap_or_else(|_| self.req.dest_dir.clone());
         let options = Options {
             limit: self.req.rate_limit.map(NonZeroU32::get),
@@ -63,7 +61,7 @@ impl Job {
             options,
         ) {
             Ok(t) => {
-                if let Some(e) = self.jobs.lock().expect("jobs lock").get_mut(&self.id) {
+                if let Some(e) = self.hub.jobs.lock().expect("jobs lock").get_mut(&self.id) {
                     e.lib_id = Some(t.id);
                 }
                 self.tracker = Some(t);
@@ -79,7 +77,7 @@ impl Job {
 
     pub(super) async fn run(mut self) {
         if !self.track() {
-            if let Some(e) = self.jobs.lock().expect("jobs lock").get_mut(&self.id) {
+            if let Some(e) = self.hub.jobs.lock().expect("jobs lock").get_mut(&self.id) {
                 e.run = None;
             }
             // Two jobs on one partial file would corrupt it.
@@ -88,29 +86,53 @@ impl Job {
                 error: "this file is already downloading (in the browser or an rdm window)".into(),
             });
         }
-        let permit = match self.slots.clone().try_acquire_owned() {
-            Ok(p) => Some(p),
-            Err(_) => {
-                self.send(Outgoing::Queued { id: self.id.clone() });
-                tokio::select! {
-                    p = self.slots.clone().acquire_owned() => p.ok(),
-                    _ = self.run.wake.cancelled() => None,
-                }
+        let result = loop {
+            let Some(_permit) = self.turn().await else {
+                // Stopped while waiting: the engine isn't running.
+                break Err(if self.run.is_cancel() {
+                    Error::Cancelled
+                } else {
+                    Error::Paused
+                });
+            };
+            // A limit set while this job waited.
+            if let Some(e) = self.hub.jobs.lock().expect("jobs lock").get(&self.id) {
+                self.req.rate_limit = e.req.rate_limit;
             }
-        };
-        let result = match permit {
-            Some(_permit) => {
-                // A limit set while this job waited in the queue.
-                if let Some(e) = self.jobs.lock().expect("jobs lock").get(&self.id) {
-                    self.req.rate_limit = e.req.rate_limit;
-                }
-                self.download().await
+            let result = self.download().await;
+            // Paused by the schedule, not the user: wait to go on.
+            if matches!(result, Err(Error::Paused)) && self.run.renew() {
+                continue;
             }
-            // Stopped while queued: the engine never ran.
-            None if self.run.is_cancel() => Err(Error::Cancelled),
-            None => Err(Error::Paused),
+            break result;
         };
         self.finish(result);
+    }
+
+    /// Waits until the schedule allows downloading and a slot is free.
+    /// `None` if the user stopped the download meanwhile.
+    async fn turn(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        let slots = &self.hub.slots;
+        let mut hold = self.hub.hold.subscribe();
+        if !self.hub.held()
+            && let Ok(p) = slots.clone().try_acquire_owned()
+        {
+            return Some(p);
+        }
+        self.send(Outgoing::Queued { id: self.id.clone() });
+        let wait = async {
+            loop {
+                hold.wait_for(|h| !*h).await.ok()?;
+                let p = slots.clone().acquire_owned().await.ok()?;
+                if !self.hub.held() {
+                    return Some(p);
+                }
+            }
+        };
+        tokio::select! {
+            p = wait => p,
+            _ = self.run.wake.cancelled() => None,
+        }
     }
 
     async fn download(&self) -> rdm_core::Result<PathBuf> {
@@ -120,12 +142,23 @@ impl Job {
                 self.on_event(ev);
             }
         };
+        let control = self.run.control().clone();
         let dl = self
+            .hub
             .dl
             .clone()
-            .download(self.req.clone(), Some(tx), self.run.control.clone());
-        let (res, ()) = tokio::join!(dl, fwd);
-        res
+            .download(self.req.clone(), Some(tx), control.clone());
+        let mut hold = self.hub.hold.subscribe();
+        let schedule = async {
+            if hold.wait_for(|h| *h).await.is_ok() {
+                control.pause();
+            }
+            std::future::pending::<()>().await
+        };
+        tokio::select! {
+            (res, ()) = async { tokio::join!(dl, fwd) } => res,
+            () = schedule => unreachable!("never ends"),
+        }
     }
 
     fn on_event(&self, ev: Event) {
@@ -137,7 +170,7 @@ impl Job {
                 resumed_from,
                 ..
             } => {
-                if let Some(e) = self.jobs.lock().expect("jobs lock").get_mut(&id) {
+                if let Some(e) = self.hub.jobs.lock().expect("jobs lock").get_mut(&id) {
                     e.file_name = Some(file_name.clone());
                     e.downloaded = resumed_from;
                 }
@@ -146,7 +179,7 @@ impl Job {
                 {
                     if e.is::<Busy>() {
                         // The same file is running in an rdm window.
-                        self.run.control.pause();
+                        self.run.pause();
                     }
                     tracing::warn!(error = %e, "download list");
                 }
@@ -159,7 +192,7 @@ impl Job {
                 });
             }
             Event::Progress(p) => {
-                if let Some(e) = self.jobs.lock().expect("jobs lock").get_mut(&id) {
+                if let Some(e) = self.hub.jobs.lock().expect("jobs lock").get_mut(&id) {
                     e.downloaded = p.downloaded;
                 }
                 self.send(Outgoing::Progress {
@@ -171,12 +204,12 @@ impl Job {
                 });
             }
             Event::Finished { bytes, .. } => {
-                if let Some(e) = self.jobs.lock().expect("jobs lock").get_mut(&id) {
+                if let Some(e) = self.hub.jobs.lock().expect("jobs lock").get_mut(&id) {
                     e.downloaded = bytes;
                 }
             }
             Event::Paused { downloaded } => {
-                if let Some(e) = self.jobs.lock().expect("jobs lock").get_mut(&id) {
+                if let Some(e) = self.hub.jobs.lock().expect("jobs lock").get_mut(&id) {
                     e.downloaded = downloaded;
                 }
             }
@@ -191,7 +224,7 @@ impl Job {
         }
         let id = self.id.clone();
         let dir = self.req.dest_dir.clone();
-        let mut jobs = self.jobs.lock().expect("jobs lock");
+        let mut jobs = self.hub.jobs.lock().expect("jobs lock");
         let (downloaded, file_name) = jobs
             .get(&id)
             .map(|e| (e.downloaded, e.file_name.clone()))

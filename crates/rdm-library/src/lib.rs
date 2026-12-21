@@ -22,9 +22,15 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
-
-pub mod update;
 use serde::{Deserialize, Serialize};
+
+pub mod notify;
+pub mod queue;
+pub mod rate;
+pub mod schedule;
+pub mod service;
+pub mod sites;
+pub mod update;
 
 const VERSION: u32 = 1;
 
@@ -78,12 +84,56 @@ pub struct Entry {
     pub options: Options,
     #[serde(default)]
     pub source: Source,
+    /// Its place in the queue, while the user wants it running. See
+    /// [`queue`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<i64>,
+    /// Last run by the background service.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub service: bool,
     /// Unix seconds.
     pub added: u64,
     pub updated: u64,
 }
 
 impl Entry {
+    /// A download not in the list yet.
+    pub fn new(url: String, dir: PathBuf) -> Self {
+        let now = now();
+        Self {
+            id: 0,
+            url,
+            dir,
+            file_name: None,
+            total: None,
+            status: Status::Downloading,
+            error: None,
+            options: Options::default(),
+            source: Source::Rdm,
+            queue: None,
+            service: false,
+            added: now,
+            updated: now,
+        }
+    }
+
+    /// The engine request that starts or continues this download.
+    /// `connections` is used if the download has no number of its own.
+    pub fn request(&self, sites: &sites::Sites, connections: usize) -> rdm_core::Request {
+        let mut req = rdm_core::Request::new(self.url.clone(), &self.dir);
+        // The saved name, so a new link finds the partial file even if the
+        // server names the file differently now.
+        req.file_name = self.file_name.clone();
+        req.connections = self.options.connections.or(Some(connections));
+        // The download's own limit. The default for new downloads was
+        // copied into it when it was added, so `/limit 3 off` really is off.
+        req.rate_limit = self.options.limit.and_then(std::num::NonZeroU32::new);
+        req.sequential = self.options.sequential;
+        req.sha256 = self.options.sha256.clone();
+        sites.for_url(&self.url).cap(&mut req);
+        req
+    }
+
     /// The finished file's path, once the name is known.
     pub fn path(&self) -> Option<PathBuf> {
         self.file_name.as_ref().map(|n| self.dir.join(n))
@@ -192,19 +242,11 @@ impl List {
             .next_id
             .max(self.downloads.iter().map(|e| e.id).max().unwrap_or(0))
             + 1;
-        let now = now();
         self.downloads.push(Entry {
             id: self.next_id,
-            url,
-            dir,
             file_name,
-            total: None,
-            status: Status::Downloading,
-            error: None,
             options,
-            source: Source::Rdm,
-            added: now,
-            updated: now,
+            ..Entry::new(url, dir)
         });
         self.next_id
     }
@@ -243,6 +285,10 @@ pub fn now() -> u64 {
 #[derive(Debug, Clone)]
 pub struct Library {
     dir: PathBuf,
+    /// Told when a download run by this process ends.
+    notifier: Option<notify::Notifier>,
+    /// This process is the background service.
+    service: bool,
 }
 
 impl Library {
@@ -254,12 +300,49 @@ impl Library {
                 .context("no settings folder for this user")?
                 .join("rdm"),
         };
-        Self::at(dir)
+        // Tests that run the real programs turn notifications off this way.
+        let quiet = std::env::var_os("RDM_NO_NOTIFY").is_some();
+        Ok(Self {
+            notifier: (!quiet).then(notify::system),
+            ..Self::at(dir)?
+        })
+    }
+
+    /// The same list, with notifications going to `n`.
+    pub fn with_notifier(self, n: notify::Notifier) -> Self {
+        Self {
+            notifier: Some(n),
+            ..self
+        }
+    }
+
+    /// The same list, as used by the background service: downloads it runs
+    /// are marked as the service's.
+    pub fn as_service(self) -> Self {
+        Self {
+            service: true,
+            ..self
+        }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Writes a settings file in one step, so readers never see half of it.
+    fn write_json(&self, name: &str, value: &impl Serialize) -> Result<()> {
+        let tmp = self.dir.join(format!("{name}.{}.tmp", std::process::id()));
+        fs::write(&tmp, serde_json::to_vec_pretty(value)?)?;
+        fs::rename(&tmp, self.dir.join(name)).with_context(|| format!("writing {name}"))
     }
 
     pub fn at(dir: PathBuf) -> Result<Self> {
         fs::create_dir_all(dir.join("locks")).with_context(|| format!("cannot create {}", dir.display()))?;
-        Ok(Self { dir })
+        Ok(Self {
+            dir,
+            notifier: None,
+            service: false,
+        })
     }
 
     pub fn file(&self) -> PathBuf {
@@ -347,6 +430,14 @@ impl Library {
         }
     }
 
+    /// Downloads in the queue that nobody is running, first to last.
+    pub fn waiting(&self, list: &List) -> Vec<u64> {
+        list.queued()
+            .into_iter()
+            .filter(|&id| !self.is_running(id))
+            .collect()
+    }
+
     pub fn forget_lock(&self, id: u64) {
         let _ = fs::remove_file(self.dir.join("locks").join(format!("{id}.lock")));
     }
@@ -354,11 +445,15 @@ impl Library {
     /// Marks the download manager (TUI) as open in this process. `None` if
     /// another one is open. The OS releases it when the process ends.
     pub fn claim_tui(&self) -> Result<Option<Claim>> {
+        self.claim_file("tui.lock")
+    }
+
+    fn claim_file(&self, name: &str) -> Result<Option<Claim>> {
         let f = OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
-            .open(self.dir.join("tui.lock"))?;
+            .open(self.dir.join(name))?;
         match f.try_lock() {
             Ok(()) => Ok(Some(Claim(f))),
             Err(fs::TryLockError::WouldBlock) => Ok(None),
@@ -393,6 +488,14 @@ pub struct Prefs {
     /// Install a newer rdm found by that look, without asking. Off unless
     /// turned on (`/update auto on`).
     pub auto_update: Option<bool>,
+    /// A newer version found by the last look, for the browser popup.
+    pub update_available: Option<String>,
+    /// Desktop notifications when a download ends (on unless `false`).
+    pub notify: Option<bool>,
+    /// Run downloads in the background service.
+    pub service: Option<bool>,
+    /// When downloads may run, and how fast.
+    pub schedule: Vec<schedule::Rule>,
 }
 
 /// A request to the process that is running a download, from another rdm
@@ -415,12 +518,27 @@ pub enum Control {
         id: u64,
         limit: Option<u32>,
     },
+    /// Continue with a new link (background service only).
+    Relink {
+        id: u64,
+        url: String,
+    },
+    /// Pause everything, saving progress, and end the background service.
+    StopService,
 }
 
 impl Control {
+    /// The ID [`Control::StopService`] is addressed to; no download has it.
+    pub const SERVICE: u64 = 0;
+
     pub fn id(&self) -> u64 {
         match self {
-            Self::Pause { id } | Self::Resume { id } | Self::Cancel { id } | Self::SetLimit { id, .. } => *id,
+            Self::Pause { id }
+            | Self::Resume { id }
+            | Self::Cancel { id }
+            | Self::SetLimit { id, .. }
+            | Self::Relink { id, .. } => *id,
+            Self::StopService => Self::SERVICE,
         }
     }
 }
@@ -504,10 +622,7 @@ impl Library {
     }
 
     pub fn save_prefs(&self, prefs: &Prefs) -> Result<()> {
-        let tmp = self.dir.join("prefs.json.tmp");
-        fs::write(&tmp, serde_json::to_vec_pretty(prefs)?)?;
-        fs::rename(&tmp, self.dir.join("prefs.json"))?;
-        Ok(())
+        self.write_json("prefs.json", prefs)
     }
 }
 
@@ -580,6 +695,7 @@ impl Tracker {
                 e.options = options;
                 e.status = Status::Downloading;
                 e.error = None;
+                e.service = lib.service;
                 e.updated = now();
             }
         })?;
@@ -628,8 +744,20 @@ impl Tracker {
         .map_err(Into::into)
     }
 
-    /// Records how the run ended.
+    /// Records how the run ended, and tells the user if it ended by itself.
+    /// The download loses its place in the queue.
     pub fn finish(self, result: &rdm_core::Result<PathBuf>) {
+        self.end(result, false);
+    }
+
+    /// Like [`Tracker::finish`] for a download stopped only because this
+    /// program is closing or the schedule says so: it keeps its place in
+    /// the queue, to carry on later.
+    pub fn finish_for_now(self, result: &rdm_core::Result<PathBuf>) {
+        self.end(result, true);
+    }
+
+    fn end(self, result: &rdm_core::Result<PathBuf>, keep_place: bool) {
         let (status, error) = match result {
             Ok(_) => (Status::Done, None),
             Err(rdm_core::Error::Paused) => (Status::Paused, None),
@@ -641,18 +769,28 @@ impl Tracker {
             Err(rdm_core::Error::LinkExpired(_)) => (Status::LinkExpired, Some(result_text(result))),
             Err(_) => (Status::Failed, Some(result_text(result))),
         };
-        let _ = self.lib.update(|l| {
-            if let Some(e) = l.get_mut(self.id) {
+        let name = self.lib.update(|l| {
+            l.get_mut(self.id).map(|e| {
                 if let Ok(p) = result
                     && let Some(n) = p.file_name()
                 {
                     e.file_name = Some(n.to_string_lossy().into_owned());
                 }
+                if !(keep_place && status == Status::Paused) {
+                    e.queue = None;
+                }
                 e.status = status;
                 e.error = error;
                 e.updated = now();
-            }
+                e.display_name()
+            })
         });
+        if let (Ok(Some(name)), Some(n)) = (name, &self.lib.notifier)
+            && self.lib.prefs().notify != Some(false)
+            && let Some(note) = notify::note(&name, result)
+        {
+            (n.0)(note);
+        }
     }
 }
 
@@ -830,5 +968,47 @@ mod tests {
         fs::write(lib.file(), b"{ nope").unwrap();
         assert!(lib.load().unwrap().downloads.is_empty());
         assert!(d.path().join("downloads.json.bad").exists());
+    }
+
+    #[test]
+    fn a_run_keeps_its_place_only_when_stopped_for_now() {
+        use std::sync::{Arc, Mutex};
+        let d = tempfile::tempdir().unwrap();
+        let heard: Arc<Mutex<Vec<String>>> = Arc::default();
+        let h = heard.clone();
+        let lib = Library::at(d.path().into())
+            .unwrap()
+            .with_notifier(notify::Notifier(Arc::new(move |n| {
+                h.lock().unwrap().push(n.title)
+            })));
+        let id = lib
+            .update(|l| {
+                let id = l.add("https://h/a.bin".into(), "d".into(), None, Options::default());
+                l.enqueue(id);
+                id
+            })
+            .unwrap();
+        let run = |lib: &Library| Tracker::resume(lib, id, None, Options::default()).unwrap();
+        let get = || lib.load().unwrap().get(id).unwrap().clone();
+
+        run(&lib.clone().as_service()).finish_for_now(&Err(rdm_core::Error::Paused));
+        assert!(get().queue.is_some() && get().service);
+        run(&lib).finish(&Err(rdm_core::Error::Paused));
+        assert!(get().queue.is_none() && !get().service);
+        assert!(heard.lock().unwrap().is_empty());
+
+        // Failing ends its turn, even while closing, and is announced.
+        lib.update(|l| l.enqueue(id)).unwrap();
+        run(&lib).finish_for_now(&Err(rdm_core::Error::Internal("x".into())));
+        assert_eq!(get().queue, None);
+        assert_eq!(*heard.lock().unwrap(), ["Download failed"]);
+
+        let prefs = Prefs {
+            notify: Some(false),
+            ..Prefs::default()
+        };
+        lib.save_prefs(&prefs).unwrap();
+        run(&lib).finish(&Ok("d/a.bin".into()));
+        assert_eq!(heard.lock().unwrap().len(), 1, "announced with notifications off");
     }
 }

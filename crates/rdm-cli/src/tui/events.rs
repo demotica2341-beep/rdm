@@ -10,6 +10,7 @@ impl App {
             Msg::Done(id, result) => self.on_done(id, result),
             Msg::Clipboard(text) => self.on_clipboard(text),
             Msg::Update(check) => self.on_update(check),
+            Msg::Service(r) => self.on_service(r),
         }
     }
 
@@ -86,7 +87,11 @@ impl App {
             return;
         };
         if let Some(t) = r.tracker.take() {
-            t.finish(&result);
+            if r.for_now {
+                t.finish_for_now(&result);
+            } else {
+                t.finish(&result);
+            }
         }
         let name = self.name(id);
         let pct = r
@@ -111,6 +116,12 @@ impl App {
                 self.ok(format!("#{id} Finished {name} ({size})"), &d);
             }
             Err(Error::Paused) if r.relink.is_some() => {}
+            Err(Error::Paused) if r.for_now => self.note(
+                "‖",
+                Color::Yellow,
+                format!("#{id} Paused {name}{pct} for now"),
+                &["It goes on by itself.".into()],
+            ),
             Err(Error::Paused) => self.note(
                 "‖",
                 Color::Yellow,
@@ -156,9 +167,25 @@ impl App {
     pub(super) fn on_term(&mut self, t: Term) {
         match t {
             Term::Key(k) if k.kind != KeyEventKind::Release => self.on_key(k),
-            Term::Paste(text) => self.composer.paste(&text),
+            Term::Paste(text) => self.on_paste(&text),
             Term::Mouse(m) => self.on_mouse(m),
             _ => {}
+        }
+    }
+
+    /// Pasted text goes on the line, except several links on lines of their
+    /// own: those are offered as downloads.
+    fn on_paste(&mut self, text: &str) {
+        let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        let links: Vec<String> = lines
+            .iter()
+            .filter(|l| command::is_web_url(l))
+            .map(|l| l.to_string())
+            .collect();
+        if links.len() > 1 && self.pending.is_none() && self.quitting.is_none() && self.composer.is_empty() {
+            self.pending = Some(Pending::Links(links));
+        } else {
+            self.composer.paste(text);
         }
     }
 
@@ -212,6 +239,8 @@ impl App {
             match (p, yes) {
                 (Pending::Delete(id), true) => self.delete(id),
                 (Pending::Delete(_), false) => self.info("Kept it.", &[]),
+                (Pending::Links(links), true) => self.add_many(links),
+                (Pending::Links(_), false) => self.info("Nothing was downloaded.", &[]),
             }
             return;
         }

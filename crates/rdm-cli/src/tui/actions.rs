@@ -24,24 +24,26 @@ impl App {
                 &[format!("{hint} first.")],
             );
         }
-        if self.must_wait(id, &new_url) {
+        if !self.enqueue(id, new_url.as_deref()) {
             return;
         }
-        let tracker = match Tracker::resume(&self.lib, id, new_url.as_deref(), entry.options.clone()) {
-            Ok(t) => t,
-            Err(e) => return self.error(format!("{e:#}"), &[]),
+        // The background service takes it from the queue.
+        if self.uses_service() || self.must_wait(id) {
+            return;
+        }
+        let Some(entry) = self.item(id).map(|i| i.entry.clone()) else {
+            return;
         };
-        let url = new_url.unwrap_or(entry.url);
-        let mut req = Request::new(url, &entry.dir);
-        // The saved name, so a new link finds the partial file even if the
-        // server names the file differently now.
-        req.file_name = entry.file_name.clone();
-        req.connections = entry.options.connections.or(Some(self.connections));
-        // The download's own limit. The default for new downloads was
-        // copied into it when it was added, so `/limit 3 off` really is off.
-        req.rate_limit = entry.options.limit.and_then(std::num::NonZeroU32::new);
-        req.sequential = entry.options.sequential;
-        req.sha256 = entry.options.sha256.clone();
+        let tracker = match Tracker::resume(&self.lib, id, None, entry.options.clone()) {
+            Ok(t) => t,
+            Err(e) => {
+                // Out of the queue, or it would be tried again and again.
+                let _ = self.lib.update(|l| l.dequeue(id));
+                self.reload();
+                return self.error(format!("{e:#}"), &[]);
+            }
+        };
+        let req = entry.request(&self.lib.sites(), self.connections);
 
         let (control, mut events, handle) = self.dl.start(req).into_parts();
         let tx = self.tx.clone();
@@ -65,6 +67,7 @@ impl App {
                 connections: 0,
                 note: None,
                 pausing: false,
+                for_now: false,
                 relink: None,
                 started: Instant::now(),
                 from: saved,
@@ -74,14 +77,15 @@ impl App {
     }
 
     pub(super) fn add(&mut self, url: String, dir: Option<PathBuf>) {
-        let dir = dir.unwrap_or_else(|| self.dir.clone());
+        let site = self.lib.sites().for_url(&url);
+        let dir = dir.or(site.dir).unwrap_or_else(|| self.dir.clone());
         if let Err(e) = std::fs::create_dir_all(&dir) {
             return self.error(format!("Can't use folder {}: {e}", dir.display()), &[]);
         }
         let dir = std::path::absolute(&dir).unwrap_or(dir);
         let options = Options {
             connections: Some(self.connections),
-            limit: self.limit,
+            limit: site.limit.or(self.limit),
             ..Options::default()
         };
         let id = match self.lib.update(|l| {
@@ -96,14 +100,24 @@ impl App {
         self.start(id, None);
     }
 
+    /// Several links at once.
+    pub(super) fn add_many(&mut self, links: Vec<String>) {
+        let n = links.len();
+        for url in links {
+            self.add(url, None);
+        }
+        self.info(format!("Added {n} downloads"), &[]);
+    }
+
     pub(super) fn pause(&mut self, id: u64) {
         if let Some(r) = self.running.get_mut(&id) {
             r.pausing = true;
+            r.for_now = false;
             r.control.pause();
         } else if self.unqueue(id) {
             self.info(format!("#{id} {} taken out of the queue.", self.name(id)), &[]);
-        } else if self.in_browser(id) {
-            self.ask_browser(Control::Pause { id }, "pause");
+        } else if self.takes_requests(id) {
+            self.ask(Control::Pause { id }, "pause");
         } else if let Some(item) = self.item(id).filter(|i| i.elsewhere) {
             let (where_, hint) = elsewhere_text(&item.entry);
             self.error(
@@ -123,6 +137,9 @@ impl App {
             r.control.pause();
             return;
         }
+        if self.in_service(id) {
+            return self.ask(Control::Relink { id, url }, "use the new link for");
+        }
         self.info(format!("#{id} New link for {}", self.name(id)), &[]);
         self.start(id, Some(url));
     }
@@ -134,8 +151,8 @@ impl App {
             return;
         }
         self.unqueue(id);
-        if self.in_browser(id) {
-            return self.ask_browser(Control::Cancel { id }, "delete");
+        if self.takes_requests(id) {
+            return self.ask(Control::Cancel { id }, "delete");
         }
         let Some(item) = self.item(id) else { return };
         if item.elsewhere {
@@ -276,16 +293,17 @@ impl App {
             return;
         }
         for r in self.running.values_mut() {
+            // One the user just paused stays paused.
+            r.for_now |= !r.pausing;
             r.pausing = true;
             r.control.pause();
         }
         self.quitting = Some(Instant::now());
-        self.queue.clear();
         self.handoffs.clear();
         if !self.running.is_empty() {
             self.info(
                 "Pausing downloads and saving progress…",
-                &["Press Ctrl-C again to quit now.".into()],
+                &["They go on when you open rdm again. Press Ctrl-C again to quit now.".into()],
             );
         }
     }

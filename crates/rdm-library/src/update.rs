@@ -6,9 +6,11 @@
 //! `version.txt` and `SHA256SUMS.txt`. Updating downloads what is installed
 //! here with rdm's own engine, which checks each file against its SHA-256
 //! from the sums file, and only then swaps anything in. The checksums guard
-//! against a damaged or truncated download; like the download itself they
-//! come from GitHub over HTTPS, so they do not protect against a
-//! compromised GitHub account.
+//! against a damaged or truncated download. The sums file is signed with a
+//! key that never touches GitHub (`release-key.pub` holds its public half),
+//! so someone who gets into the GitHub account still can't hand out a
+//! program that rdm would install. The signature names the version, so an
+//! old signed release can't be passed off as a new one either.
 //!
 //! The installer lays rdm out as `<root>\bin\rdm.exe`, `<root>\bin\rdm-host.exe`,
 //! `<root>\extension` and `<root>\extension-firefox`, so the extension
@@ -27,6 +29,13 @@ pub const REPO: &str = "demotica2341-beep/rdm";
 
 /// Overrides where releases are fetched from (used by tests).
 const BASE_ENV: &str = "RDM_UPDATE_BASE";
+
+/// The key releases are signed with, in minisign's format. While the file
+/// holds no key, only checksums are checked.
+const RELEASE_KEY: &str = include_str!("../release-key.pub");
+
+/// The key to use together with [`BASE_ENV`]. Ignored for real releases.
+const KEY_ENV: &str = "RDM_UPDATE_KEY";
 
 /// This build's version.
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
@@ -101,6 +110,46 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
             _ => false,
         },
     }
+}
+
+/// The public key in a minisign key file, or `None` if it holds none.
+fn key_in(file: &str) -> Option<&str> {
+    file.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with("untrusted comment:"))
+}
+
+/// The key the release must be signed with.
+fn release_key(local: bool) -> Option<String> {
+    if local {
+        std::env::var(KEY_ENV).ok().filter(|k| !k.is_empty())
+    } else {
+        key_in(RELEASE_KEY).map(str::to_owned)
+    }
+}
+
+/// What a release's signature says about it, e.g. `rdm 0.3.0`.
+pub fn signed_comment(version: &str) -> String {
+    format!("rdm {version}")
+}
+
+/// Checks that `signature` is `key`'s signature of `sums`, for a version
+/// later than `current`.
+fn verify_sums(key: &str, sums: &str, signature: &str, current: &str) -> Result<()> {
+    let key = minisign_verify::PublicKey::from_base64(key)
+        .map_err(|e| anyhow::anyhow!("rdm's own release key is damaged: {e}"))?;
+    let bad =
+        |e| anyhow::anyhow!("this release is not signed by rdm's release key ({e}); nothing was installed");
+    let signature = minisign_verify::Signature::decode(signature).map_err(bad)?;
+    key.verify(sums.as_bytes(), &signature, false).map_err(bad)?;
+    let comment = signature.trusted_comment();
+    if !comment
+        .strip_prefix("rdm ")
+        .is_some_and(|version| is_newer(version, current))
+    {
+        bail!("the signature is for `{comment}`, which is not newer than {current}; nothing was installed");
+    }
+    Ok(())
 }
 
 /// The SHA-256 for `name` in a `sha256sum` listing.
@@ -388,6 +437,12 @@ pub async fn install(exe: &Path, log: &mut (dyn FnMut(String) + Send)) -> Result
     let (base, local) = base();
     let dl = downloader(local)?;
     let sums = fetch_text(&dl, &base, "SHA256SUMS.txt").await?;
+    if let Some(key) = release_key(local) {
+        let signature = fetch_text(&dl, &base, "SHA256SUMS.txt.minisig")
+            .await
+            .context("this release has no signature; nothing was installed")?;
+        verify_sums(&key, &sums, &signature, CURRENT)?;
+    }
     let tmp = tempdir()?;
 
     let mut programs = Vec::new();
@@ -477,6 +532,22 @@ pub fn check_due(prefs: &Prefs, now: u64) -> bool {
             .is_some_and(|t| now.saturating_sub(t) < CHECK_EVERY)
 }
 
+/// The newer version the last look found, if it can be installed.
+pub fn available(prefs: &Prefs) -> Option<String> {
+    prefs.update_available.clone().filter(|v| is_newer(v, CURRENT))
+}
+
+/// Remembers what a look found, for [`available`].
+pub fn remember(prefs: &mut Prefs, found: &Outcome) {
+    prefs.update_available = match found {
+        Outcome::Available {
+            version,
+            from_source: false,
+        } => Some(version.clone()),
+        _ => None,
+    };
+}
+
 /// The browser host's daily look: if one is due, notes it in the saved
 /// settings and looks, installing if automatic updates are on. `None` if
 /// no look was due.
@@ -492,7 +563,12 @@ pub async fn daily(
     }
     prefs.update_checked = Some(t);
     lib.save_prefs(&prefs)?;
-    check(exe, auto_on(&prefs), log).await.map(Some)
+    let found = check(exe, auto_on(&prefs), log).await?;
+    // Read again: the look took a while.
+    let mut prefs = lib.prefs();
+    remember(&mut prefs, &found);
+    lib.save_prefs(&prefs)?;
+    Ok(Some(found))
 }
 
 #[cfg(test)]
@@ -515,6 +591,64 @@ mod tests {
         assert!(!is_newer("latest", "0.1.0"));
         assert!(!is_newer("1.2", "0.1.0"));
         assert!(!is_newer("<html>", "0.1.0"));
+    }
+
+    #[test]
+    fn only_a_newer_release_signed_with_the_key_is_accepted() {
+        use minisign::{KeyAlgorithm, KeyPair, sign};
+        let pair = || KeyPair::generate_unencrypted_keypair(KeyAlgorithm::Ed25519).unwrap();
+        let (ours, theirs) = (pair(), pair());
+        let key = ours.pk.to_base64();
+        let make = |k: &KeyPair, text: &str, version: &str| {
+            sign(
+                Some(&k.pk),
+                &k.sk,
+                text.as_bytes(),
+                Some(&signed_comment(version)),
+                None,
+            )
+            .unwrap()
+            .to_string()
+        };
+        let sums = "abc  rdm.exe\n";
+        let good = make(&ours, sums, "0.4.0");
+        verify_sums(&key, sums, &good, "0.3.0").unwrap();
+        let err = |sums: &str, sig: &str, current: &str| {
+            verify_sums(&key, sums, sig, current).unwrap_err().to_string()
+        };
+        assert!(err("abd  rdm.exe\n", &good, "0.3.0").contains("not signed"));
+        assert!(err(sums, &make(&theirs, sums, "0.4.0"), "0.3.0").contains("not signed"));
+        assert!(err(sums, "", "0.3.0").contains("not signed"));
+        // An old release served again under a new version number.
+        assert!(err(sums, &good, "0.4.0").contains("not newer"));
+        // The signed version can't be edited.
+        let edited = good.replace("rdm 0.4.0", "rdm 9.0.0");
+        assert_ne!(edited, good);
+        assert!(err(sums, &edited, "0.4.0").contains("not signed"));
+    }
+
+    #[test]
+    fn the_release_key_file_is_empty_or_a_key() {
+        if let Some(k) = key_in(RELEASE_KEY) {
+            minisign_verify::PublicKey::from_base64(k).unwrap();
+        }
+        assert_eq!(key_in("untrusted comment: x\n\nRWabc\n"), Some("RWabc"));
+        assert_eq!(key_in("untrusted comment: x\n"), None);
+    }
+
+    #[test]
+    fn a_found_update_is_remembered_until_installed() {
+        let mut p = Prefs::default();
+        let found = |from_source| Outcome::Available {
+            version: "99.0.0".into(),
+            from_source,
+        };
+        remember(&mut p, &found(false));
+        assert_eq!(available(&p).as_deref(), Some("99.0.0"));
+        remember(&mut p, &found(true));
+        assert_eq!(available(&p), None);
+        p.update_available = Some("0.0.1".into());
+        assert_eq!(available(&p), None, "left over from before this version");
     }
 
     #[test]

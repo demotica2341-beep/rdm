@@ -45,6 +45,12 @@ impl Env<'_> {
         &self.inner.cfg
     }
 
+    /// The most connections this job may use.
+    fn max_connections(&self) -> usize {
+        let max = self.cfg().max_connections;
+        self.req.max_connections.map_or(max, |m| m.min(max)).max(1)
+    }
+
     fn emit(&self, e: Event) {
         if let Some(tx) = self.events {
             let _ = tx.send(e);
@@ -278,10 +284,12 @@ fn make_ctx(
     target: usize,
 ) -> Arc<Ctx> {
     let cfg = env.cfg();
-    let mut limiters = Vec::new();
-    if let Some(l) = &env.inner.global_limiter {
-        limiters.push(l.clone());
-    }
+    // A connection cap goes by the site the user named; without one, the
+    // limit is per server actually sending the file.
+    let host_sem = match (env.req.max_connections, Url::parse(&env.req.url)) {
+        (Some(_), Ok(site)) => env.inner.host_semaphore(&site, Some(env.max_connections())),
+        _ => env.inner.host_semaphore(&probe.final_url, None),
+    };
     Arc::new(Ctx {
         client: env.client.clone(),
         url: RwLock::new((probe.final_url.clone(), 0)),
@@ -291,6 +299,7 @@ fn make_ctx(
         table: Mutex::new(table),
         sink,
         opts: Options {
+            max_connections: env.max_connections(),
             stall_timeout: cfg.stall_timeout,
             write_buffer: cfg.write_buffer.max(4096),
             min_split: cfg.min_segment_size.max(1),
@@ -301,9 +310,9 @@ fn make_ctx(
         },
         stop: env.control.token().child_token(),
         events: env.events.clone(),
-        limiters,
+        global: env.inner.global_rate.clone(),
         rate: env.control.rate.clone(),
-        host_sem: env.inner.host_semaphore(&probe.final_url),
+        host_sem,
         target: AtomicUsize::new(target),
         active: AtomicUsize::new(0),
         transferring: AtomicUsize::new(0),

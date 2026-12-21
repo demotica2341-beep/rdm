@@ -68,6 +68,19 @@ function Remove-UserPath($dir) {
 
 if ($Uninstall) {
     Step 'Removing rdm'
+    $rdmExe = Join-Path $bin 'rdm.exe'
+    if (Test-Path $rdmExe) {
+        # The background service: don't start it at login, and end it.
+        # cmd swallows the output (an rdm from before 0.3.0 has no service).
+        cmd /c "`"$rdmExe`" daemon autostart off >nul 2>&1"
+        cmd /c "`"$rdmExe`" daemon stop >nul 2>&1"
+        for ($i = 0; $i -lt 40; $i++) {
+            $state = cmd /c "`"$rdmExe`" daemon status 2>nul"
+            if (-not ($state -match 'service:\s+running')) { break }
+            Start-Sleep -Milliseconds 500
+        }
+    }
+    Remove-Item 'HKCU:\Software\Classes\AppUserModelId\rdm.DownloadManager' -Recurse -Force -ErrorAction SilentlyContinue
     $hostExe = Join-Path $bin 'rdm-host.exe'
     if (Test-Path $hostExe) { & $hostExe uninstall | ForEach-Object { Note $_ } }
     Remove-UserPath $bin

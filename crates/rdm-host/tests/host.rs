@@ -55,6 +55,7 @@ impl World {
                 Ok(())
             }),
             update_exe: None,
+            service: false,
         }
     }
 }
@@ -820,4 +821,255 @@ fn binary_speaks_native_messaging_on_stdio() {
     let mut rest = Vec::new();
     out.read_to_end(&mut rest).unwrap();
     assert!(rest.is_empty(), "nothing but protocol on stdout");
+}
+
+fn schedule_all_day(lib: &Library, on: bool) {
+    use rdm_library::schedule::{Action, Rule};
+    let mut p = lib.prefs();
+    p.schedule = if on {
+        vec![Rule {
+            action: Action::Pause,
+            from: 0,
+            to: 24 * 60,
+            days: 0x7f,
+        }]
+    } else {
+        Vec::new()
+    };
+    lib.save_prefs(&p).unwrap();
+}
+
+/// The schedule pauses a browser download and lets it go on, keeping what
+/// it has, without the browser asking again.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_schedule_pauses_and_continues_a_download() {
+    let srv = TestServer::start(Behavior::sized(4 << 20)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut b = Browser::connect(cfg(dir.path()));
+    let lib = b.world.library();
+    b.send(json!({"type": "download", "id": "a", "url": srv.file_url(), "rateLimit": 1 << 20}))
+        .await;
+    b.until(|m| matches!(m, Outgoing::Progress { downloaded, .. } if *downloaded > 0))
+        .await;
+    schedule_all_day(&lib, true);
+    b.until(|m| matches!(m, Outgoing::Queued { .. })).await;
+    b.send(json!({"type": "setLimit", "id": "a", "rateLimit": null}))
+        .await;
+    // New downloads wait too.
+    b.send(json!({"type": "download", "id": "b", "url": srv.url("/file/b.bin")}))
+        .await;
+    b.until(|m| matches!(m, Outgoing::Queued { id } if id == "b"))
+        .await;
+    schedule_all_day(&lib, false);
+    let m = b
+        .until(|m| matches!(m, Outgoing::Started { id, .. } if id == "a"))
+        .await;
+    let Outgoing::Started { resumed_from, .. } = m else {
+        unreachable!()
+    };
+    assert!(resumed_from > 0, "started over");
+    let mut paths = Vec::new();
+    for _ in 0..2 {
+        match b
+            .until(|m| matches!(m, Outgoing::Finished { .. } | Outgoing::Failed { .. }))
+            .await
+        {
+            Outgoing::Finished { path, .. } => paths.push(path),
+            m => panic!("{m:?}"),
+        }
+    }
+    for p in paths {
+        assert_eq!(
+            hex::encode(Sha256::digest(std::fs::read(p).unwrap())),
+            srv.sha256()
+        );
+    }
+
+    // A pause by the user while the schedule holds is a real pause.
+    schedule_all_day(&lib, true);
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    b.send(json!({"type": "download", "id": "c", "url": srv.url("/file/c.bin")}))
+        .await;
+    b.until(|m| matches!(m, Outgoing::Queued { id } if id == "c"))
+        .await;
+    b.send(json!({"type": "pause", "id": "c"})).await;
+    assert!(matches!(b.outcome("c").await, Outgoing::Paused { .. }));
+    b.disconnect().await;
+}
+
+/// Per-site settings apply to browser downloads.
+#[tokio::test(flavor = "multi_thread")]
+async fn site_settings_apply_to_browser_downloads() {
+    use rdm_library::sites::{Site, Sites};
+    let srv = TestServer::start(Behavior::sized(6 << 20)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let site_dir = dir.path().join("site");
+    let mut b = Browser::connect(cfg(dir.path()));
+    let site = Site {
+        connections: Some(2),
+        limit: Some(4 << 20),
+        dir: Some(site_dir.clone()),
+    };
+    b.world
+        .library()
+        .save_sites(&Sites([("127.0.0.1".to_owned(), site)].into()))
+        .unwrap();
+    b.send(json!({"type": "download", "id": "a", "url": srv.file_url()}))
+        .await;
+    let mut most = 0;
+    let mut limit = None;
+    let path = loop {
+        match b.recv().await {
+            Outgoing::Started { rate_limit, .. } => limit = rate_limit,
+            Outgoing::Progress { connections, .. } => most = most.max(connections),
+            Outgoing::Finished { path, .. } => break path,
+            Outgoing::Failed { error, .. } => panic!("{error}"),
+            _ => {}
+        }
+    };
+    assert_eq!(limit, Some(4 << 20));
+    assert!((1..=2).contains(&most), "{most} connections");
+    assert!(
+        rdm_host::config::same_dir(Path::new(&path).parent().unwrap(), &site_dir)
+            || Path::new(&path).starts_with(site_dir.canonicalize().unwrap()),
+        "{path}"
+    );
+    b.disconnect().await;
+}
+
+/// The popup hears about a newer rdm each time the browser connects, until
+/// it is installed.
+#[tokio::test]
+async fn a_known_update_is_offered_on_connecting() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = World::new();
+    let mut p = world.library().prefs();
+    p.update_checked = Some(rdm_library::now()); // no look on the internet
+    p.update_available = Some("99.0.0".into());
+    world.library().save_prefs(&p).unwrap();
+    let env = HostEnv {
+        // A source build: Install explains instead of replacing anything.
+        update_exe: Some("/x/target/release/rdm-host".into()),
+        ..world.env()
+    };
+    let (browser, host) = tokio::io::duplex(64 << 10);
+    let (hr, hw) = tokio::io::split(host);
+    let session = tokio::spawn(serve_with(
+        hr,
+        hw,
+        cfg(dir.path()),
+        env,
+        rdm_core::Downloader::new,
+    ));
+    let (rx, tx) = tokio::io::split(browser);
+    let mut b = Browser {
+        tx: Some(tx),
+        rx,
+        session,
+        world,
+    };
+    b.send(json!({"type": "ping"})).await;
+    let Outgoing::Pong { features, .. } = b.recv().await else {
+        panic!("no pong")
+    };
+    assert!(features.iter().any(|f| f == "update"));
+    assert_eq!(
+        b.recv().await,
+        Outgoing::UpdateAvailable {
+            version: "99.0.0".into()
+        }
+    );
+    b.disconnect().await;
+}
+
+/// The background service: a download goes on after the browser closes, and
+/// a browser that connects again hears how it went. Over the real pipe.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_service_outlives_the_browser() {
+    let srv = TestServer::start(Behavior {
+        require_cookie: Some("session=1".into()),
+        ..Behavior::sized(4 << 20)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let world = World::new();
+    let lib = world.library();
+    let env = HostEnv {
+        service: true,
+        ..world.env()
+    };
+    let hub = rdm_host::Hub::new(cfg(dir.path()), env, rdm_core::Downloader::new).unwrap();
+    let _claim = lib.claim_service().unwrap().unwrap();
+    let mut listener = rdm_host::relay::Listener::bind(&lib).unwrap();
+    let accepting = hub.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let c = listener.accept().await.unwrap();
+            tokio::spawn(rdm_host::relay::serve_client(accepting.clone(), c));
+        }
+    });
+
+    // One browser: starts the download, sees it move, and closes.
+    let (mut browser, host) = tokio::io::duplex(64 << 10);
+    let (hr, hw) = tokio::io::split(host);
+    let service = rdm_host::relay::connect(&lib, None).await.unwrap();
+    let relay = tokio::spawn(rdm_host::relay::relay(hr, hw, service));
+    let send = |v: Value| serde_json::to_vec(&v).unwrap();
+    write_frame(
+        &mut browser,
+        &send(json!({"type": "download", "id": "a", "url": srv.file_url(),
+                     "cookies": "session=1", "rateLimit": 2 << 20})),
+    )
+    .await
+    .unwrap();
+    loop {
+        let f = read_frame(&mut browser).await.unwrap().unwrap();
+        match serde_json::from_slice(&f).unwrap() {
+            Outgoing::Progress { downloaded, .. } if downloaded > 0 => break,
+            Outgoing::Failed { error, .. } => panic!("{error}"),
+            _ => {}
+        }
+    }
+    drop(browser);
+    let _ = tokio::time::timeout(Duration::from_secs(5), relay)
+        .await
+        .expect("the relay ends with the browser");
+    assert!(hub.busy(), "the download stopped with the browser");
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while hub.busy() {
+        assert!(tokio::time::Instant::now() < deadline, "didn't finish");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // The next one hears that it finished.
+    let mut c = rdm_host::relay::connect(&lib, None).await.unwrap();
+    write_frame(&mut c, &send(json!({"type": "ping"}))).await.unwrap();
+    let mut last = None;
+    for _ in 0..2 {
+        let f = tokio::time::timeout(Duration::from_secs(5), read_frame(&mut c))
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        last = Some(serde_json::from_slice::<Outgoing>(&f).unwrap());
+    }
+    let Some(Outgoing::Finished { path, bytes, .. }) = last else {
+        panic!("{last:?}")
+    };
+    assert_eq!(bytes, 4 << 20);
+    assert_eq!(
+        hex::encode(Sha256::digest(std::fs::read(path).unwrap())),
+        srv.sha256()
+    );
+    // The cookie was never written down.
+    for f in std::fs::read_dir(lib.dir()).unwrap().flatten() {
+        let text = std::fs::read(f.path()).unwrap_or_default();
+        assert!(
+            !String::from_utf8_lossy(&text).contains("session=1"),
+            "{:?}",
+            f.path()
+        );
+    }
+    server.abort();
 }

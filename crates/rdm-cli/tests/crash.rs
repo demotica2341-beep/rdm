@@ -38,7 +38,7 @@ fn home() -> &'static Path {
 fn rdm(url: &str, dir: &Path) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_rdm"));
     // Keep the test's runs out of the user's download list.
-    c.env("RDM_HOME", home());
+    c.env("RDM_HOME", home()).env("RDM_NO_NOTIFY", "1");
     c.args([url, "-o"])
         .arg(dir)
         .args(["-c", "4", "--allow-private", "-q", "--stall-timeout", "3"])

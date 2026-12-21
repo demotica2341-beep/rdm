@@ -36,6 +36,15 @@ Downloading file.zip (1.4 GiB)
 
 When it finishes, rdm prints the full path of the saved file.
 
+**Several files:** give several links, or put them in a text file, one a line:
+
+```powershell
+rdm https://example.com/a.zip https://example.com/b.zip
+rdm -i links.txt -o D:\Downloads
+```
+
+Three download at a time; `-j 5` makes it five.
+
 ## 3. Choose where it goes
 
 ```powershell
@@ -87,7 +96,7 @@ above it. The downloads in progress sit in a live panel just above the prompt.
 
 ```text
 ╭────────────────────────────────────────────────╮
-│ ✻ Welcome to rdm  v0.2.5                       │
+│ ✻ Welcome to rdm  v0.3.0                       │
 │                                                │
 │ Paste a link and press Enter to download it.   │
 │ Type / for commands, /help for keys.           │
@@ -142,13 +151,18 @@ running pauses that one.
 | `/limit [rate\|off]` | Show or set the speed limit for new downloads, e.g. `2M` |
 | `/limit <#> <rate\|off>` | Change the speed of one download right now, e.g. `/limit 3 2M` |
 | `/max [n\|off]` | How many downloads run at once (3 unless you change it). The rest wait their turn |
+| `/move <#> <place>` | Reorder the queue: `top`, `bottom`, `up`, `down` or a number |
+| `/service [on\|off]` | Go on downloading with rdm and the browser closed |
+| `/schedule [rule\|off]` | When downloads run, e.g. `/schedule run 23:00-07:00` |
+| `/site [site] [setting]` | Settings for one site, e.g. `/site example.com connections 2` |
+| `/notify [on\|off]` | Desktop notifications when a download ends |
 | `/clipboard [on\|off]` | Offer links you copy. `off` stops rdm looking at the clipboard |
 | `/update` | Install a newer rdm now |
 | `/update auto on` | Install updates by themselves (off unless you turn it on) |
 | `/connections [n]` | Show or set connections for new downloads |
 | `/clear` | Clear the log (the rdm header stays) |
 | `/help` | Show the commands and keys |
-| `/quit` | Pause running downloads and exit |
+| `/quit` | Pause running downloads and exit. They go on the next time |
 
 Short forms work too: `/pa 1` is `/pause 1`, and `/rm`, `/ls`, `/retry`,
 `/exit` are aliases.
@@ -170,8 +184,22 @@ Short forms work too: `/pa 1` is `/pause 1`, and `/rm`, `/ls`, `/retry`,
 
 The panel's markers: a spinner means downloading here, `‖` paused, `!` link
 expired, `✗` failed, `◆` running in another `rdm` window. Downloads that were
-running when you closed the terminal or shut down the PC show as paused, and
-the welcome message offers `/resume all`.
+running or waiting when you closed rdm or shut down the PC go on when you
+open it again. Ones you paused stay paused.
+
+**Keep downloading with everything closed.** Type `/service on`. From then on
+a small background program does the downloading, for the manager and the
+browser, and closing them changes nothing. `/service login on` also starts it
+when you log in, so an unfinished queue goes on after a restart by itself.
+
+**Download at night.** `/schedule run 23:00-07:00` downloads only between
+those times; `/schedule limit 1M 09:00-17:00 weekdays` goes easy on the
+connection during work. `/schedule off` removes it. Both work best with the
+service on.
+
+**A site that blocks many connections?** `/site example.com connections 2`
+keeps rdm to two for that site. See [commands.md](commands.md#settings-for-one-site)
+for its other settings.
 
 **A link expired?** The log says so and shows the command to use. Get a new
 link from the website and type `/link 1 <new link>` (or just `/link <new
@@ -272,4 +300,6 @@ Settings are in `%APPDATA%\rdm\host.json`. See
 | `the link has expired or access was denied` | Get a new link from the website and run the command with it, or type `/link <#> <new link>` in the manager. Progress is kept. |
 | `already running in another rdm window` | That download is running elsewhere. Pause it there, or use that window. |
 | It starts from 0% on resume | The server gives no way to tell whether the file changed (no `ETag` or `Last-Modified`), so rdm can't safely resume it. |
+| A download waits "for the schedule" | A `/schedule` rule says not to download now. `/schedule` shows it, `/schedule off` removes it. |
+| No notifications | Check `/notify`, and *Settings ▸ System ▸ Notifications* in Windows (rdm has its own entry there after the first one). |
 | Slow speed | Check that you didn't pass `--limit`. Try `-c 8`. Some servers cap each connection. |

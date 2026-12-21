@@ -164,7 +164,7 @@ p("User Guide", ParagraphStyle("t2", fontName="UI-B", fontSize=24, leading=30, t
 p("Fast, resumable, segmented downloads from the command line and the browser",
   ParagraphStyle("t3", fontName="UI", fontSize=13, leading=18, textColor=MUTED, spaceAfter=30))
 cover_rows = [
-    ["Version", "0.2.5"],
+    ["Version", "0.3.0"],
     ["Platform", "Windows 10/11 (Linux also supported)"],
     ["Programs", f"{c('rdm.exe')}, {c('rdm-host.exe')}, {c('rdm-testserver.exe')}, browser extension"],
     ["Browsers", "Chrome, Edge, Brave, Chromium, Firefox"],
@@ -379,7 +379,7 @@ p(f"Run {c('rdm')} on its own, without a link, to open the download manager. It 
   "a live panel just above the prompt.")
 code(r"""
 +------------------------------------------------+
-| * Welcome to rdm  v0.2.5                       |
+| * Welcome to rdm  v0.3.0                       |
 |                                                |
 | Paste a link and press Enter to download it.   |
 | Type / for commands, /help for keys.           |
@@ -427,13 +427,18 @@ table(["Command", "What it does"], [
     [c("/limit [rate|off]"), f"Show or set the speed limit for new downloads, e.g. {c('2M')}"],
     [c("/limit <#> <rate|off>"), f"Change the speed of one download right now, e.g. {c('/limit 3 2M')}"],
     [c("/max [n|off]"), "How many downloads run at once (3 unless you change it). The rest wait their turn"],
+    [c("/move <#> <place>"), "Reorder the queue: top, bottom, up, down or a number"],
+    [c("/service [on|off]"), "Go on downloading with rdm and the browser closed"],
+    [c("/schedule [rule|off]"), f"When downloads run, e.g. {c('/schedule run 23:00-07:00')}"],
+    [c("/site [site] [setting]"), f"Settings for one site, e.g. {c('/site example.com connections 2')}"],
+    [c("/notify [on|off]"), "Desktop notifications when a download ends"],
     [c("/clipboard [on|off]"), f"Offer links you copy. {c('off')} stops rdm looking at the clipboard"],
     [c("/update"), "Install a newer rdm now"],
     [c("/update auto on"), "Install updates by themselves (off unless you turn it on)"],
     [c("/connections [n]"), "Show or set connections for new downloads"],
     [c("/clear"), "Clear the log (the rdm header stays)"],
     [c("/help"), "Show the commands and keys"],
-    [c("/quit"), "Pause running downloads and exit"],
+    [c("/quit"), "Pause running downloads and exit. They go on the next time"],
 ], [52, 118])
 p(f"Short forms work too: {c('/pa 1')} is {c('/pause 1')}, and {c('/rm')}, {c('/ls')}, {c('/retry')} and "
   f"{c('/exit')} are aliases.")
@@ -462,10 +467,23 @@ bullets([
     "the server) and continues from where it stopped. If it's a different file, rdm starts it fresh and "
     "leaves the old partial file alone.",
 ])
+H2("Working unattended")
+bullets([
+    f"<b>Background service.</b> {c('/service on')} moves the downloading to a small background program, for the "
+    f"manager and the browser. Closing them changes nothing. {c('/service login on')} also starts it when you log "
+    f"in; {c('/service off')} ends it. In a terminal: {c('rdm daemon start')}, {c('stop')} and {c('status')}.",
+    f"<b>Schedule.</b> {c('/schedule run 23:00-07:00')} downloads only at night, "
+    f"{c('/schedule pause 09:00-17:00 weekdays')} not during work, and {c('/schedule limit 1M 18:00-22:00')} "
+    f"slower in the evening. {c('/schedule')} lists the rules, {c('/schedule off')} removes them.",
+    f"<b>One site.</b> {c('/site example.com connections 2')} keeps rdm to two connections for a site that blocks "
+    f"more. {c('limit 2M')} and {c('dir D:/Folder')} set its speed and folder.",
+])
 H2("Good to know")
 bullets([
-    "Downloads that were running when you closed the terminal or shut down the PC show as <b>paused</b>, and "
-    f"the welcome message offers {c('/resume all')}.",
+    "Downloads that were running or waiting when you closed rdm or shut down the PC go on when you open it "
+    "again. Ones you paused stay paused.",
+    "Paste several links on lines of their own and rdm offers to download them all. In a terminal, "
+    f"{c('rdm -i links.txt')} downloads every link in a file.",
     "The panel's markers: a spinner means downloading here, two bars paused, an exclamation mark link "
     "expired, a cross failed, and a diamond running somewhere else. The status word at the end of each row "
     "says the same in words.",
@@ -516,7 +534,7 @@ bullets([
     f"Add-on</b>, and choose {c('manifest.json')} in the {c('extension-firefox')} folder the installer names. "
     "Firefox keeps an unsigned add-on only until it closes, so load it again next time.",
 ])
-p(f"The toolbar popup then shows something like {c(r'engine 0.2.5 · saving to C:\Users\you\Downloads')}. "
+p(f"The toolbar popup then shows something like {c(r'engine 0.3.0 · saving to C:\Users\you\Downloads')}. "
   "If it says <b>engine not connected</b>, click <b>Open setup</b> in the popup, or see section 10.")
 
 # ---------------------------------------------------------------- 7
@@ -657,7 +675,7 @@ table(["Command", "What it does"], [
     [c("rdm update --check"), "Only says whether a newer version exists"],
 ], [75, 95])
 p("Once a day the download manager, or the browser connector when the browser starts it, looks for a newer "
-  "version. By default the manager says so and /update installs it. With /update auto on, the newer version "
+  "version. By default the manager and the browser popup say so, and /update or the popup's Install button installs it. With /update auto on, the newer version "
   "installs by itself; running programs carry on with the old version until they next start, and downloads are "
   "not interrupted. The extension folder is updated too, and an extension loaded with Load unpacked reloads "
   "itself with the new files once no download is running. An rdm built from source is not replaced; update the "

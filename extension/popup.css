@@ -16,6 +16,9 @@ header { display: flex; justify-content: space-between; align-items: baseline; g
 .notice { font-size: 12px; margin: 4px 0 8px; color: var(--good); }
 .notice.err { color: var(--bad); }
 
+.update { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 4px 0 8px; padding: 6px 8px; border: 1px solid var(--bar); border-radius: 8px; }
+.update[hidden] { display: none; }
+
 .send { display: grid; gap: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 8px; }
 .send input[type="url"] { width: 100%; box-sizing: border-box; padding: 5px 7px; font: inherit; }
 .send-row { display: flex; gap: 6px; }

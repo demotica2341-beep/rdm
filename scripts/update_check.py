@@ -77,7 +77,7 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
 os.chdir(release)
 srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Quiet)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
-env = dict(os.environ, RDM_UPDATE_BASE=f"http://127.0.0.1:{srv.server_address[1]}", RDM_HOME=os.path.join(work, "home"))
+env = dict(os.environ, RDM_NO_NOTIFY="1", RDM_UPDATE_BASE=f"http://127.0.0.1:{srv.server_address[1]}", RDM_HOME=os.path.join(work, "home"))
 rdm = os.path.join(install, "rdm.exe")
 
 
@@ -117,9 +117,31 @@ code, out = run("update")
 check(code != 0 and "checksum mismatch" in out, "a download that fails its checksum is refused", out)
 check(read("rdm.exe") == original and read("rdm-host.exe") == b"old host", "  and nothing was replaced, not even the program that did verify")
 
+# With a release key, a release must be signed with it, for a newer version.
+sign = os.path.join(rel, "rdm-sign.exe")
+pub = os.path.join(work, "key.pub")
+sign_env = dict(os.environ, RDM_SIGN_KEY=os.path.join(work, "key"), RDM_SIGN_PUB=pub, RDM_SIGN_PASSWORD="test")
+subprocess.run([sign, "keygen"], env=sign_env, check=True, capture_output=True)
+with open(pub) as f:
+    env["RDM_UPDATE_KEY"] = f.read().split("\n")[1].strip()
+sums_file = os.path.join(release, "SHA256SUMS.txt")
 write_release("99.0.0")
 code, out = run("update")
-check(code == 0 and "rdm is now 99.0.0" in out, "the update installs", out)
+check(code != 0 and "no signature" in out, "an unsigned release is refused once there is a key", out)
+subprocess.run([sign, "sign", sums_file, "0.0.1"], env=sign_env, check=True, capture_output=True)
+code, out = run("update")
+check(code != 0 and "not newer" in out, "an old signed release under a new number is refused", out)
+subprocess.run([sign, "sign", sums_file, "99.0.0"], env=sign_env, check=True, capture_output=True)
+with open(sums_file, "a") as f:
+    f.write("0" * 64 + "  extra\n")
+code, out = run("update")
+check(code != 0 and "not signed" in out, "sums changed after signing are refused", out)
+check(read("rdm.exe") == original, "  and nothing was replaced by any of these")
+
+write_release("99.0.0")
+subprocess.run([sign, "sign", sums_file, "99.0.0"], env=sign_env, check=True, capture_output=True)
+code, out = run("update")
+check(code == 0 and "rdm is now 99.0.0" in out, "a properly signed update installs", out)
 check(read("rdm.exe") == new_rdm, "  rdm.exe is the new program")
 check(read("rdm-host.exe") == new_host, "  rdm-host.exe is the new program")
 # The old rdm.exe was the running program, which Windows won't let delete
@@ -206,8 +228,35 @@ while time.time() < deadline and "updateChecked" not in open(os.path.join(home, 
 time.sleep(2)
 p.stdin.close()
 p.wait(timeout=30)
+with open(os.path.join(home, "prefs.json")) as f:
+    check(json.load(f).get("updateAvailable") == "99.0.0", "with automatic updates off, the newer version is remembered for the popup")
 with open(os.path.join(host_dir, "rdm.exe"), "rb") as f:
     check(f.read() == b"old rdm", "with automatic updates off, rdm-host looks but installs nothing")
+
+# The popup offers it on the next connection, and Install installs it.
+p = subprocess.Popen([os.path.join(host_dir, "rdm-host.exe"), "chrome-extension://pknafknpfgklbjopbclhcoadpjdkpngi/"],
+                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=host_env)
+messages = []
+threading.Thread(target=reader, daemon=True).start()
+
+
+def wait_for(kind):
+    end = time.time() + 20
+    while time.time() < end and not any(m.get("type") == kind for m in messages):
+        time.sleep(0.1)
+    return any(m.get("type") == kind for m in messages)
+
+
+p.stdin.write(frame({"type": "ping"}))
+p.stdin.flush()
+check(wait_for("updateAvailable"), "the browser popup hears about the newer version", str(messages))
+p.stdin.write(frame({"type": "installUpdate"}))
+p.stdin.flush()
+check(wait_for("updated"), "  and its Install button installs it", str(messages))
+p.stdin.close()
+p.wait(timeout=30)
+with open(os.path.join(host_dir, "rdm.exe"), "rb") as f:
+    check(f.read() == new_rdm, "  rdm.exe is the new program")
 
 srv.shutdown()
 os.chdir(root)
