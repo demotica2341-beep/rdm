@@ -6,6 +6,6 @@
     "test": "node popup.test.mjs && node manifests.test.mjs && node posts.test.mjs && node update.test.mjs"
   },
   "devDependencies": {
-    "jsdom": "^24.1.3"
+    "jsdom": "^31.3.0"
   }
 }
