@@ -9,7 +9,7 @@ repository.workspace = true
 [dependencies]
 anyhow = "1.0.104"
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
-dirs = "6"
+dirs = "7"
 minisign-verify = "0.3.2"
 notify-rust = "4.19.1"
 rdm-core = { version = "0.3.0", path = "../rdm-core" }
@@ -24,5 +24,5 @@ tempfile = "3.27.0"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros"] }
 
 [target."cfg(windows)".dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation"] }
-winreg = "0.55"
+windows-sys = { version = "0.101", features = ["Win32_Foundation"] }
+winreg = "0.56"
