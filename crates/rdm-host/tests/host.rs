@@ -929,11 +929,9 @@ async fn site_settings_apply_to_browser_downloads() {
     };
     assert_eq!(limit, Some(4 << 20));
     assert!((1..=2).contains(&most), "{most} connections");
-    assert!(
-        rdm_host::config::same_dir(Path::new(&path).parent().unwrap(), &site_dir)
-            || Path::new(&path).starts_with(site_dir.canonicalize().unwrap()),
-        "{path}"
-    );
+    // Resolved, because a temp folder can be spelled two ways (RUNNER~1).
+    let saved_in = Path::new(&path).parent().unwrap().canonicalize().unwrap();
+    assert_eq!(saved_in, site_dir.canonicalize().unwrap(), "{path}");
     b.disconnect().await;
 }
 
