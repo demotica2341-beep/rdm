@@ -556,18 +556,13 @@ pub async fn daily(
     exe: &Path,
     log: &mut (dyn FnMut(String) + Send),
 ) -> Result<Option<Outcome>> {
-    let mut prefs = lib.prefs();
     let t = now();
-    if !check_due(&prefs, t) {
+    if !check_due(&lib.prefs(), t) {
         return Ok(None);
     }
-    prefs.update_checked = Some(t);
-    lib.save_prefs(&prefs)?;
+    let prefs = lib.update_prefs(|p| p.update_checked = Some(t))?;
     let found = check(exe, auto_on(&prefs), log).await?;
-    // Read again: the look took a while.
-    let mut prefs = lib.prefs();
-    remember(&mut prefs, &found);
-    lib.save_prefs(&prefs)?;
+    lib.update_prefs(|p| remember(p, &found))?;
     Ok(Some(found))
 }
 

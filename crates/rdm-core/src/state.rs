@@ -66,8 +66,18 @@ impl State {
     /// Loads a state file. A missing, unreadable, or inconsistent file gives
     /// `None`, and the caller starts fresh rather than guessing.
     pub fn load(path: &Path) -> Option<State> {
-        let bytes = fs::read(path).ok()?;
-        let state: State = serde_json::from_slice(&bytes).ok()?;
+        Self::parse(&fs::read(path).ok()?)
+    }
+
+    /// Like [`State::load`], but a file that is there and can't be read
+    /// right now is an error. Taking it for a damaged one would throw the
+    /// partial download away.
+    pub fn try_load(path: &Path) -> std::io::Result<Option<State>> {
+        Ok(crate::files::read(path)?.and_then(|b| Self::parse(&b)))
+    }
+
+    fn parse(bytes: &[u8]) -> Option<State> {
+        let state: State = serde_json::from_slice(bytes).ok()?;
         state.is_valid().then_some(state)
     }
 

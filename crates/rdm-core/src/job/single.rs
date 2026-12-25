@@ -147,6 +147,9 @@ async fn stream_single(
     };
     match resp.status() {
         reqwest::StatusCode::PARTIAL_CONTENT if *pos > 0 => {
+            if worker::file_changed(ctx, resp.headers()) == Some(true) {
+                return Err(Error::SourceChanged);
+            }
             let start = resp
                 .headers()
                 .get(CONTENT_RANGE)

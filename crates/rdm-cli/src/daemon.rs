@@ -97,16 +97,13 @@ pub(crate) async fn command(cmd: Option<DaemonCmd>) -> Result<ExitCode> {
 /// Starts the service and has rdm use it from now on.
 pub(crate) fn turn_on(lib: &Library, rdm: &Path) -> Result<()> {
     lib.start_service(rdm)?;
-    let mut p = lib.prefs();
-    p.service = Some(true);
-    lib.save_prefs(&p)
+    lib.update_prefs(|p| p.service = Some(true))?;
+    Ok(())
 }
 
 /// Asks the service to end, and stops using it. Returns whether it ran.
 pub(crate) fn turn_off(lib: &Library) -> Result<bool> {
-    let mut p = lib.prefs();
-    p.service = Some(false);
-    lib.save_prefs(&p)?;
+    lib.update_prefs(|p| p.service = Some(false))?;
     let running = lib.service_running();
     if running {
         lib.send_control(&Control::StopService)?;
@@ -228,10 +225,12 @@ impl Runner {
             if let Err(e) = self.start(entry) {
                 // Another window got it first, or it can't run at all.
                 // Either way it must not be tried twice a second forever.
-                if !e.is::<Busy>() {
+                let _ = if e.is::<Busy>() {
+                    self.lib.update(|l| l.dequeue(id)).map(|_| ())
+                } else {
                     tracing::warn!(id, error = %format!("{e:#}"), "couldn't start a download");
-                }
-                let _ = self.lib.update(|l| l.dequeue(id));
+                    self.lib.fail(id, &format!("{e:#}"))
+                };
             }
         }
     }
@@ -362,8 +361,8 @@ async fn run(lib: Library, me: PathBuf) -> Result<()> {
     let mut ticks = 0u64;
     let mut restart = false;
     println!("The rdm service is running. Press Ctrl-C to stop it.");
-    let ctrl_c = tokio::signal::ctrl_c();
-    tokio::pin!(ctrl_c);
+    let stop = crate::stop_asked();
+    tokio::pin!(stop);
     while !(runner.stopping && runner.running.is_empty()) {
         tokio::select! {
             Some(m) = rx.recv() => runner.on_msg(m),
@@ -397,7 +396,7 @@ async fn run(lib: Library, me: PathBuf) -> Result<()> {
                     }
                 }
             }
-            _ = &mut ctrl_c, if !runner.stopping => runner.stopping = true,
+            _ = &mut stop, if !runner.stopping => runner.stopping = true,
         }
         if runner.stopping {
             break;
@@ -504,6 +503,23 @@ mod tests {
             let l = self.lib.load().unwrap();
             l.downloads.iter().find(|e| e.url == url).unwrap().id
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_download_that_cannot_start_says_why() {
+        let mut s = setup();
+        // A file where its folder should be, as with a missing drive.
+        std::fs::write(&s.dir, b"").unwrap();
+        let id = s.add("http://127.0.0.1:9/x.bin".into(), None);
+        s.runner.tick(false);
+        let l = s.lib.load().unwrap();
+        let e = l.get(id).unwrap();
+        assert_eq!((e.status, e.queue), (Status::Failed, None));
+        assert!(
+            e.error.as_deref().unwrap().contains("can't use folder"),
+            "{:?}",
+            e.error
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

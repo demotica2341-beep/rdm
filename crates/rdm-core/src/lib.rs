@@ -19,6 +19,7 @@
 
 pub mod error;
 pub mod event;
+pub mod files;
 mod job;
 pub mod net;
 pub mod plan;

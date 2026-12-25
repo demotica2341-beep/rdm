@@ -4,6 +4,6 @@ members = ["crates/rdm-core", "crates/rdm-cli", "crates/rdm-host", "crates/rdm-l
 
 [workspace.package]
 edition = "2024"
-version = "0.3.0"
+version = "0.3.1"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/demotica2341-beep/rdm"

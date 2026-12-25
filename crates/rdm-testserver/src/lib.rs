@@ -41,6 +41,10 @@ pub struct Behavior {
     pub version: u64,
     pub ranges: RangeMode,
     pub etag: bool,
+    /// Send the ETag as a weak one (`W/"..."`).
+    pub weak_etag: bool,
+    /// Serve the range asked for whatever `If-Range` says.
+    pub ignore_if_range: bool,
     pub last_modified: bool,
     /// Omit `Content-Length` and use chunked encoding (full responses only).
     pub chunked: bool,
@@ -84,6 +88,8 @@ impl Default for Behavior {
             version: 1,
             ranges: RangeMode::Normal,
             etag: true,
+            weak_etag: false,
+            ignore_if_range: false,
             last_modified: true,
             chunked: false,
             hide_total: false,
@@ -118,7 +124,8 @@ impl Behavior {
     }
 
     pub fn etag_value(&self) -> String {
-        format!("\"v{}-{}\"", self.version, self.size)
+        let weak = if self.weak_etag { "W/" } else { "" };
+        format!("{weak}\"v{}-{}\"", self.version, self.size)
     }
 
     pub fn last_modified_value(&self) -> String {
@@ -350,7 +357,7 @@ async fn file(
     // If-Range: serve the range only if the validator still matches.
     if let Some(ir) = headers.get(header::IF_RANGE).and_then(|v| v.to_str().ok()) {
         let ok = (b.etag && ir == etag) || (b.last_modified && ir == lm);
-        if !ok {
+        if !ok && !b.ignore_if_range {
             range = None;
         }
     }

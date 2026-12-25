@@ -168,6 +168,59 @@ fn eta(secs: f64) -> String {
     }
 }
 
+/// Waits until the window is closed, or the user logs off or shuts down.
+/// Windows then gives a program about five seconds to finish.
+async fn closing() {
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows::{ctrl_close, ctrl_logoff, ctrl_shutdown};
+        if let (Ok(mut close), Ok(mut logoff), Ok(mut shutdown)) =
+            (ctrl_close(), ctrl_logoff(), ctrl_shutdown())
+        {
+            tokio::select! {
+                _ = close.recv() => return,
+                _ = logoff.recv() => return,
+                _ = shutdown.recv() => return,
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let (Ok(mut hangup), Ok(mut term)) =
+            (signal(SignalKind::hangup()), signal(SignalKind::terminate()))
+        {
+            tokio::select! {
+                _ = hangup.recv() => return,
+                _ = term.recv() => return,
+            }
+        }
+    }
+    std::future::pending().await
+}
+
+/// Ctrl-C, or [`closing`].
+async fn stop_asked() {
+    tokio::select! {
+        Ok(()) = tokio::signal::ctrl_c() => {}
+        _ = closing() => {}
+    }
+}
+
+/// The service has no window, so its warnings go to `service.log` in the
+/// settings folder. Starts a new file once it is large, keeping the last.
+fn service_log() -> Option<std::fs::File> {
+    let path = library::Library::open().ok()?.dir().join("service.log");
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 512 * 1024) {
+        let _ = std::fs::rename(&path, path.with_extension("log.old"));
+    }
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .ok()
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     // Before parsing: `--version` and `--help` exit inside the parser.
@@ -182,6 +235,19 @@ async fn main() -> ExitCode {
         tracing_subscriber::fmt()
             .with_env_filter(tracing_subscriber::EnvFilter::new(level))
             .with_writer(std::io::stderr)
+            .init();
+    } else if matches!(
+        args.command,
+        Some(Cmd::Daemon {
+            action: Some(daemon::DaemonCmd::Run)
+        })
+    ) && !std::io::stderr().is_terminal()
+        && let Some(file) = service_log()
+    {
+        tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::new("warn"))
+            .with_ansi(false)
+            .with_writer(std::sync::Mutex::new(file))
             .init();
     }
     // The manager needs a terminal; from a script, a missing URL is a mistake.
@@ -367,9 +433,8 @@ async fn run(args: Args, url: String) -> Result<ExitCode> {
 
     let ctrl_c = control.clone();
     tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
-            ctrl_c.pause();
-        }
+        stop_asked().await;
+        ctrl_c.pause();
     });
 
     let quiet = args.quiet;

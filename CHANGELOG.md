@@ -6,6 +6,32 @@ Notable changes to rdm. Versions follow [semantic versioning](https://semver.org
 
 Nothing yet.
 
+## 0.3.1 - 2026-12-25
+
+### Fixed
+
+- A file that changed on the server during a download could be saved as a
+  mix of the old and new versions, if the server ignores `If-Range` or has
+  only a weak `ETag`. rdm now compares the version of every part it gets and
+  starts over when it differs.
+- The download list was emptied if another program, such as a virus scanner,
+  had it open at the wrong moment. Settings could be lost the same way, and a
+  partial download could start over. rdm now waits a moment, and never saves
+  over a file it couldn't read.
+- Settings are flushed to the disk, so a power cut can't leave them empty.
+- A download the background service can't start, for example because its
+  drive is missing, is marked failed with the reason instead of quietly
+  paused.
+- The manager said twice at the start that it goes on with earlier downloads.
+
+### Changed
+
+- Closing the window with its X, logging off or shutting down now saves
+  running downloads the way `/quit` does. Before, up to a second of progress
+  was fetched again.
+- The background service writes its warnings to `service.log` in the
+  settings folder.
+
 ## 0.3.0 - 2026-12-22
 
 ### Added

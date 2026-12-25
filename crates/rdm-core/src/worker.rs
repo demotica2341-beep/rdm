@@ -361,6 +361,19 @@ pub(crate) async fn run(ctx: Arc<Ctx>) {
     ctx.active.fetch_sub(1, Ordering::AcqRel);
 }
 
+/// Whether the response's validators say the file changed since the job
+/// began. `None` if they don't tell.
+pub(crate) fn file_changed(ctx: &Ctx, h: &HeaderMap) -> Option<bool> {
+    let differs = |ours: &Option<String>, name| {
+        let theirs = h.get(name)?.to_str().ok()?.trim();
+        // The same version may be tagged weak in one response and strong in
+        // the next.
+        let bare = |t: &str| t.strip_prefix("W/").unwrap_or(t).to_owned();
+        Some(bare(ours.as_deref()?) != bare(theirs))
+    };
+    differs(&ctx.etag, header::ETAG).or_else(|| differs(&ctx.last_modified, header::LAST_MODIFIED))
+}
+
 /// Fetches the unwritten part of segment `i`.
 async fn fetch(ctx: &Ctx, i: usize, url: &Url) -> Result<Outcome> {
     let (from, to, total) = {
@@ -389,6 +402,11 @@ async fn fetch(ctx: &Ctx, i: usize, url: &Url) -> Result<Outcome> {
     };
     match resp.status() {
         StatusCode::PARTIAL_CONTENT => {
+            // `If-Range` should rule this out, but it can't be sent with a
+            // weak ETag alone, and some servers ignore it.
+            if file_changed(ctx, resp.headers()) == Some(true) {
+                return Err(Error::SourceChanged);
+            }
             let cr = resp
                 .headers()
                 .get(header::CONTENT_RANGE)
@@ -416,19 +434,8 @@ async fn fetch(ctx: &Ctx, i: usize, url: &Url) -> Result<Outcome> {
         StatusCode::OK => {
             // Either If-Range failed (the file changed) or the server ignores
             // ranges. Compare validators to tell which.
-            let h = resp.headers();
-            let get = |n| {
-                h.get(n)
-                    .and_then(|v: &HeaderValue| v.to_str().ok())
-                    .map(str::trim)
-            };
-            let changed = match (ctx.etag.as_deref(), get(header::ETAG)) {
-                (Some(a), Some(b)) => a != b,
-                _ => match (ctx.last_modified.as_deref(), get(header::LAST_MODIFIED)) {
-                    (Some(a), Some(b)) => a != b,
-                    _ => resp.content_length().is_some_and(|l| l != total),
-                },
-            };
+            let changed = file_changed(ctx, resp.headers())
+                .unwrap_or_else(|| resp.content_length().is_some_and(|l| l != total));
             return Err(if changed {
                 Error::SourceChanged
             } else {

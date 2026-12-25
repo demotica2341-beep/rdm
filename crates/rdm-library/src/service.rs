@@ -68,7 +68,11 @@ impl Library {
     }
 
     pub fn save_live(&self, live: &HashMap<u64, Live>) -> Result<()> {
-        self.write_json("live.json", live)
+        // Twice a second, and worthless after a restart: no need to make
+        // the disk flush it.
+        let tmp = self.dir().join("live.json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec(live)?)?;
+        Ok(std::fs::rename(&tmp, self.dir().join("live.json"))?)
     }
 
     /// What the service is doing right now; empty when none runs.

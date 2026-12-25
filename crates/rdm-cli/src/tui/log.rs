@@ -46,19 +46,16 @@ impl App {
     }
 
     pub(super) fn welcome(&mut self) {
-        // Queued ones go on by themselves; the rest wait for the user.
+        // Queued ones go on by themselves (see `resume_queue`); the rest
+        // wait for the user.
         let unfinished = self
             .items
             .iter()
             .filter(|i| i.status != Status::Done && i.status != Status::Downloading)
             .filter(|i| i.entry.queue.is_none())
             .count();
-        let queued = self.waiting().len();
         // The welcome box itself is drawn by the view, sized to the window.
         self.show_welcome = true;
-        if queued > 0 {
-            self.info(format!("Going on with {queued} download(s) from before"), &[]);
-        }
         if unfinished > 0 {
             self.info(
                 format!("{unfinished} paused or failed download(s) from before"),

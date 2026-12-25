@@ -29,7 +29,7 @@ downloads to it.
 
 ```text
 ╭────────────────────────────────────────────────────────╮
-│ ✻ Welcome to rdm  v0.3.0                               │
+│ ✻ Welcome to rdm  v0.3.1                               │
 │                                                        │
 │ Paste a link and press Enter to download it.           │
 │ Type / for commands, /help for keys.                   │
@@ -301,6 +301,8 @@ welcome.
 
 - A server that doesn't identify file versions (no `ETag` or
   `Last-Modified`) can't be resumed safely, so that download starts over.
+- If such a server also changes the file during a download without changing
+  its size, rdm can't notice. Pass `--sha256` when the site publishes one.
 - A server without range support gets one connection, which restarts from
   zero if interrupted.
 - Browser downloads interrupted by restarting the PC wait for you to resume

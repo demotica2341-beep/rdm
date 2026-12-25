@@ -224,7 +224,13 @@ fn choose_name(
     let part = part_path(&base_path);
     let sp = state_path(&part);
     if sp.exists() {
-        match State::load(&sp) {
+        let saved = State::try_load(&sp).map_err(|e| {
+            Error::Io(std::io::Error::new(
+                e.kind(),
+                format!("can't read the saved progress {}: {e}", sp.display()),
+            ))
+        })?;
+        match saved {
             Some(s) if s.url_id == url_id(&env.req.url) => {
                 if segmented && resumable(&s, base, probe, &part) {
                     return Ok((base.to_owned(), Some(s)));

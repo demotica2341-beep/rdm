@@ -573,6 +573,73 @@ async fn file_changing_mid_download_restarts() {
     assert_eq!(list(dir.path()), vec!["file"]);
 }
 
+/// The file changes, and the server still serves the ranges asked for: it
+/// ignores `If-Range`, or has only a weak ETag, which can't be sent there.
+#[tokio::test]
+async fn a_changed_file_is_noticed_from_the_ranges_alone() {
+    let ignores = |b: &mut Behavior| b.ignore_if_range = true;
+    let weak = |b: &mut Behavior| (b.weak_etag, b.last_modified) = (true, false);
+    let dated = |b: &mut Behavior| (b.etag, b.ignore_if_range) = (false, true);
+    for set in [ignores as fn(&mut Behavior), weak, dated] {
+        let mut b = uneven(8 << 20);
+        set(&mut b);
+        let srv = Arc::new(TestServer::start(b).await);
+        let dir = tempfile::tempdir().unwrap();
+        let s2 = srv.clone();
+        let mut changed = false;
+        let c = Config {
+            min_segment_size: 256 << 10,
+            ..cfg()
+        };
+        let out = run_with(
+            &dl(c),
+            Request::new(srv.file_url(), dir.path()).connections(4),
+            move |ev, _| {
+                if let Event::Progress(p) = ev
+                    && !changed
+                    && p.downloaded > (1 << 20)
+                {
+                    changed = true;
+                    s2.update(|b| {
+                        b.version += 1;
+                        b.uneven.clear();
+                    });
+                }
+            },
+        )
+        .await;
+        assert_eq!(sha_file(out.path()), srv.sha256());
+        assert!(out.count(|e| matches!(e, Event::Restarted { .. })) >= 1);
+    }
+}
+
+/// Progress that can't be read right now must not be thrown away.
+#[cfg(windows)]
+#[tokio::test]
+async fn saved_progress_in_use_by_another_program_is_kept() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let srv = TestServer::start(Behavior {
+        throttle: Some(2 << 20),
+        ..Behavior::sized(8 << 20)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let d = dl(cfg());
+    pause_midway(&d, &srv, dir.path(), 2 << 20).await;
+    srv.update(|b| b.throttle = None);
+    let hold = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(dir.path().join("file.part.rdm"))
+        .unwrap();
+    let out = run(&d, Request::new(srv.file_url(), dir.path())).await;
+    assert!(matches!(out.result, Err(Error::Io(_))), "{:?}", out.result);
+    drop(hold);
+    let out = run(&d, Request::new(srv.file_url(), dir.path())).await;
+    assert_eq!(sha_file(out.path()), srv.sha256());
+    assert_eq!(out.count(|e| matches!(e, Event::Restarted { .. })), 0);
+}
+
 #[tokio::test]
 async fn cancel_removes_partial_files() {
     let srv = TestServer::start(Behavior {

@@ -1,7 +1,7 @@
 [package]
 name = "rdm-core"
 description = "A fast, resumable, segmented download engine."
-version = "0.3.0"
+version = "0.3.1"
 license.workspace = true
 repository.workspace = true
 edition = "2024"

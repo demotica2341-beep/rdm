@@ -16,8 +16,8 @@
 //! The list stores full links, which may contain access tokens. It lives in
 //! the user's private settings folder, like a browser's download history.
 
+use rdm_core::files;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -332,8 +332,8 @@ impl Library {
     /// Writes a settings file in one step, so readers never see half of it.
     fn write_json(&self, name: &str, value: &impl Serialize) -> Result<()> {
         let tmp = self.dir.join(format!("{name}.{}.tmp", std::process::id()));
-        fs::write(&tmp, serde_json::to_vec_pretty(value)?)?;
-        fs::rename(&tmp, self.dir.join(name)).with_context(|| format!("writing {name}"))
+        files::replace(&self.dir.join(name), &tmp, &serde_json::to_vec_pretty(value)?)
+            .with_context(|| format!("writing {name}"))
     }
 
     pub fn at(dir: PathBuf) -> Result<Self> {
@@ -359,44 +359,42 @@ impl Library {
         Ok(f)
     }
 
-    fn read(&self) -> List {
-        let path = self.file();
-        let list = match fs::read(&path) {
-            Ok(bytes) => match serde_json::from_slice::<List>(&bytes) {
-                Ok(l) => l,
-                Err(_) => {
-                    // Keep the damaged file for inspection instead of
-                    // silently losing it on the next write.
-                    let _ = fs::rename(&path, self.dir.join("downloads.json.bad"));
-                    List::default()
-                }
-            },
-            Err(_) => List::default(),
-        };
-        List {
+    fn read(&self) -> Result<List> {
+        Ok(List {
             version: VERSION,
-            ..list
-        }
+            ..self.read_json("downloads.json")?
+        })
+    }
+
+    /// A saved file, or its default if there is none yet. A damaged one is
+    /// kept aside for inspection instead of being lost on the next write.
+    /// One that can't be read right now is an error: saving over it would
+    /// lose what it holds.
+    fn read_json<T: Default + serde::de::DeserializeOwned>(&self, name: &str) -> Result<T> {
+        let path = self.dir.join(name);
+        let Some(bytes) = files::read(&path).with_context(|| format!("reading {}", path.display()))? else {
+            return Ok(T::default());
+        };
+        Ok(serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+            let _ = fs::rename(&path, self.dir.join(format!("{name}.bad")));
+            T::default()
+        }))
     }
 
     /// A snapshot of the list.
     pub fn load(&self) -> Result<List> {
         let _g = self.guard()?;
-        Ok(self.read())
+        self.read()
     }
 
     /// Reads, changes and saves the list under the lock.
     pub fn update<T>(&self, f: impl FnOnce(&mut List) -> T) -> Result<T> {
         let _g = self.guard()?;
-        let mut list = self.read();
+        let mut list = self.read()?;
         let out = f(&mut list);
         let tmp = self.dir.join("downloads.json.tmp");
-        {
-            let mut w = File::create(&tmp)?;
-            w.write_all(&serde_json::to_vec_pretty(&list)?)?;
-            w.sync_all()?;
-        }
-        fs::rename(&tmp, self.file())?;
+        files::replace(&self.file(), &tmp, &serde_json::to_vec_pretty(&list)?)
+            .context("writing downloads.json")?;
         Ok(out)
     }
 
@@ -615,14 +613,53 @@ impl Library {
 
 impl Library {
     pub fn prefs(&self) -> Prefs {
-        fs::read(self.dir.join("prefs.json"))
+        files::read(&self.dir.join("prefs.json"))
             .ok()
+            .flatten()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default()
     }
 
     pub fn save_prefs(&self, prefs: &Prefs) -> Result<()> {
         self.write_json("prefs.json", prefs)
+    }
+
+    /// Changes saved settings, starting from what is saved now, and returns
+    /// them. The manager, the service and the browser's host all do this,
+    /// so it holds the lock.
+    pub fn update_prefs(&self, f: impl FnOnce(&mut Prefs)) -> Result<Prefs> {
+        let _g = self.guard()?;
+        let mut prefs = self.read_json("prefs.json")?;
+        f(&mut prefs);
+        self.save_prefs(&prefs)?;
+        Ok(prefs)
+    }
+
+    /// Marks a waiting download as failed: it couldn't even be started.
+    pub fn fail(&self, id: u64, why: &str) -> Result<()> {
+        let name = self.update(|l| {
+            l.get_mut(id).map(|e| {
+                e.queue = None;
+                e.status = Status::Failed;
+                e.error = Some(why.to_owned());
+                e.updated = now();
+                e.display_name()
+            })
+        })?;
+        if let Some(name) = name {
+            self.tell(&name, &Err(std::io::Error::other(why).into()));
+        }
+        Ok(())
+    }
+
+    /// The desktop notification for how a download ended.
+    fn tell(&self, name: &str, result: &rdm_core::Result<PathBuf>) {
+        if let Some(n) = &self.notifier
+            && self.prefs().notify != Some(false)
+            && let Some(note) = notify::note(name, result)
+        {
+            (n.0)(note);
+        }
     }
 }
 
@@ -785,11 +822,8 @@ impl Tracker {
                 e.display_name()
             })
         });
-        if let (Ok(Some(name)), Some(n)) = (name, &self.lib.notifier)
-            && self.lib.prefs().notify != Some(false)
-            && let Some(note) = notify::note(&name, result)
-        {
-            (n.0)(note);
+        if let Ok(Some(name)) = name {
+            self.lib.tell(&name, result);
         }
     }
 }
@@ -960,6 +994,30 @@ mod tests {
             .unwrap();
         assert!(lib.take_controls(|_| true).is_empty());
         assert!(!f.exists());
+    }
+
+    /// The list or the settings can't be read, as when another program has
+    /// them open. (A folder in their place does the same on every system.)
+    #[test]
+    fn unreadable_files_are_not_taken_for_empty_ones() {
+        let (d, lib) = lib();
+        fs::create_dir(lib.file()).unwrap();
+        fs::create_dir(d.path().join("prefs.json")).unwrap();
+        assert!(lib.load().is_err());
+        assert!(lib.update(|l| l.downloads.clear()).is_err());
+        assert!(lib.update_prefs(|p| p.notify = Some(false)).is_err());
+        assert!(lib.file().is_dir() && d.path().join("prefs.json").is_dir());
+    }
+
+    #[test]
+    fn damaged_settings_are_kept_aside_and_changes_keep_the_rest() {
+        let (d, lib) = lib();
+        fs::write(d.path().join("prefs.json"), b"{ nope").unwrap();
+        lib.update_prefs(|p| p.max_active = Some(7)).unwrap();
+        assert!(d.path().join("prefs.json.bad").exists());
+        let p = lib.update_prefs(|p| p.notify = Some(false)).unwrap();
+        assert_eq!((p.max_active, p.notify), (Some(7), Some(false)));
+        assert_eq!(lib.prefs().max_active, Some(7));
     }
 
     #[test]

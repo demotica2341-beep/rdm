@@ -307,9 +307,19 @@ impl App {
         rx: &mut mpsc::UnboundedReceiver<Msg>,
     ) -> Result<()> {
         let mut tick = tokio::time::interval(Duration::from_millis(120));
+        let closing = crate::closing();
+        tokio::pin!(closing);
+        let mut closed = false;
         loop {
-            terminal.draw(|f| view::render(self, f))?;
+            if !closed {
+                terminal.draw(|f| view::render(self, f))?;
+            }
             tokio::select! {
+                // The window is going away: save what is running first.
+                _ = &mut closing, if !closed => {
+                    closed = true;
+                    self.quit();
+                }
                 Some(msg) = rx.recv() => self.on_msg(msg),
                 _ = tick.tick() => self.tick = self.tick.wrapping_add(1),
             }
@@ -323,6 +333,10 @@ impl App {
             if let Some(t) = self.quitting
                 && (self.running.is_empty() || t.elapsed() > QUIT_GRACE)
             {
+                if closed {
+                    // There is no terminal left to restore.
+                    std::process::exit(0);
+                }
                 return Ok(());
             }
         }
@@ -466,10 +480,9 @@ impl App {
     /// Changes saved settings, starting from what is saved now: the
     /// background service and the browser host change some too.
     fn change_prefs(&mut self, f: impl FnOnce(&mut Prefs)) {
-        self.prefs = self.lib.prefs();
-        f(&mut self.prefs);
-        if let Err(e) = self.lib.save_prefs(&self.prefs) {
-            self.warn(format!("Couldn't save settings: {e:#}"), &[]);
+        match self.lib.update_prefs(f) {
+            Ok(p) => self.prefs = p,
+            Err(e) => self.warn(format!("Couldn't save settings: {e:#}"), &[]),
         }
     }
 

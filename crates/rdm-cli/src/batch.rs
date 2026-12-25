@@ -90,8 +90,8 @@ pub(crate) async fn run(
     let mut err = std::io::stderr();
     let mut draw = tokio::time::interval(Duration::from_millis(250));
     let begun = Instant::now();
-    let ctrl_c = tokio::signal::ctrl_c();
-    tokio::pin!(ctrl_c);
+    let stop = crate::stop_asked();
+    tokio::pin!(stop);
     let fail = |failed: &mut usize, name: &str, why: String| {
         *failed += 1;
         clear_line(&mut std::io::stderr());
@@ -195,7 +195,7 @@ pub(crate) async fn run(
                 let _ = write!(err, "\r{}", fit_line(&line, term_width()));
                 let _ = err.flush();
             }
-            _ = &mut ctrl_c, if !paused => {
+            _ = &mut stop, if !paused => {
                 paused = true;
                 for r in running.values() {
                     r.control.pause();

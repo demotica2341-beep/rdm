@@ -545,9 +545,7 @@ impl Session {
                     fail("this rdm was built from source; update the source and run install.cmd".into())
                 }
                 Ok(found) => {
-                    let mut prefs = lib.prefs();
-                    update::remember(&mut prefs, &found);
-                    let _ = lib.save_prefs(&prefs);
+                    let _ = lib.update_prefs(|p| update::remember(p, &found));
                     hub.report_update(found);
                 }
                 Err(e) => fail(format!("couldn't update rdm: {e:#}")),

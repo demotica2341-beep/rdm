@@ -183,6 +183,7 @@ downloads in its own window; add `-b` to hand the link to the service.
 - The service uses the network settings in [`host.json`](#rdm-host). A manager
   opened with `--allow-private` keeps its downloads to itself.
 - After an update, the service restarts itself once it is idle.
+- Its warnings are in `%APPDATA%\rdm\service.log`.
 
 ### Schedule
 
