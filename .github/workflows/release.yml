@@ -119,6 +119,20 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: npm packages
+        # Attached to the release, to publish by hand. See "Releasing" in
+        # CONTRIBUTING.md.
+        run: |
+          mkdir -p programs/win programs/linux
+          cp dist/rdm-windows-x64.exe programs/win/rdm.exe
+          cp dist/rdm-host-windows-x64.exe programs/win/rdm-host.exe
+          cp dist/rdm-linux-x64 programs/linux/rdm
+          cp dist/rdm-host-linux-x64 programs/linux/rdm-host
+          node npm/build.mjs --win32-x64 programs/win --linux-x64 programs/linux
+          cp npm/dist/*.tgz dist/
       - name: Checksums and version
         # `rdm update` reads version.txt to see whether it is behind, and
         # SHA256SUMS.txt to check what it downloads.

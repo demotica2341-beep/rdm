@@ -3,3 +3,4 @@
 *.part.rdm
 *.part.rdm.tmp
 node_modules/
+npm/dist/

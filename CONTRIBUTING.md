@@ -90,6 +90,19 @@ From then on the workflow leaves each release as a draft. Finish it with
 `python scripts/sign_release.py v0.3.0`, which checks the files, signs
 `SHA256SUMS.txt`, uploads the signature and publishes the release.
 
+**npm:** each release has three `rdm-cli*.tgz` files. Download them, run
+`npm login` once, then publish the two platform packages before `rdm-cli`,
+which needs them. Put the version in place of `X.Y.Z`:
+
+```sh
+npm publish ./rdm-cli-win32-x64-X.Y.Z.tgz
+npm publish ./rdm-cli-linux-x64-X.Y.Z.tgz
+npm publish ./rdm-cli-X.Y.Z.tgz
+```
+
+npm never lets a version be published twice, so a fix needs a new version.
+To try the packages without publishing, see `scripts/npm_check.mjs`.
+
 ## Licensing
 
 rdm is licensed under either of [Apache License 2.0](LICENSE-APACHE) or

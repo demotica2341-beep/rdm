@@ -58,10 +58,10 @@ impl App {
             }
             Ok(Outcome::Available {
                 version,
-                from_source: true,
+                by_hand: Some(how),
             }) => self.info(
                 format!("rdm {version} is available (this is {CURRENT})"),
-                &["This rdm was built from source: update the source and run install.cmd.".into()],
+                &[how.into()],
             ),
             Ok(Outcome::Available { version, .. }) => self.info(
                 format!("rdm {version} is available (this is {CURRENT})"),

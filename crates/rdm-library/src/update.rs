@@ -389,6 +389,23 @@ pub fn built_from_source(exe: &Path) -> bool {
     )
 }
 
+/// Whether npm installed this program (the package `rdm-cli`).
+pub fn installed_by_npm(exe: &Path) -> bool {
+    exe.components().any(|c| c.as_os_str() == "node_modules")
+}
+
+/// How to update a copy of rdm that must not replace itself, because
+/// something else manages its files. `None` for an ordinary install.
+pub fn by_hand(exe: &Path) -> Option<&'static str> {
+    if installed_by_npm(exe) {
+        Some("This rdm was installed with npm: close rdm and run `npm install -g rdm-cli@latest`.")
+    } else if built_from_source(exe) {
+        Some("This rdm was built from source: update the source and run install.cmd.")
+    } else {
+        None
+    }
+}
+
 /// What was replaced by [`install`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Installed {
@@ -423,12 +440,8 @@ fn lock(dir: &Path) -> Result<File> {
 /// is downloaded and verified before anything is replaced. `log` hears
 /// about each step.
 pub async fn install(exe: &Path, log: &mut (dyn FnMut(String) + Send)) -> Result<Installed> {
-    if built_from_source(exe) {
-        bail!(
-            "this rdm was built from source ({}).\n\
-             Update the source and run install.cmd, or use the installed copy.",
-            exe.display()
-        );
+    if let Some(how) = by_hand(exe) {
+        bail!("{how} ({})", exe.display());
     }
     let dir = exe.parent().context("this program has no folder")?.to_owned();
     let _lock = lock(&dir)?;
@@ -498,8 +511,11 @@ pub enum Outcome {
     /// This is the latest version.
     UpToDate,
     /// A newer version exists and was not installed: automatic updates are
-    /// off, or this rdm was built from source.
-    Available { version: String, from_source: bool },
+    /// off, or it has to be installed as `by_hand` says.
+    Available {
+        version: String,
+        by_hand: Option<&'static str>,
+    },
     /// A newer version was installed. It runs from the next start.
     Installed { version: String, installed: Installed },
 }
@@ -509,9 +525,9 @@ pub async fn check(exe: &Path, install_it: bool, log: &mut (dyn FnMut(String) + 
     let Some(version) = newer_version().await? else {
         return Ok(Outcome::UpToDate);
     };
-    let from_source = built_from_source(exe);
-    if !install_it || from_source {
-        return Ok(Outcome::Available { version, from_source });
+    let by_hand = by_hand(exe);
+    if !install_it || by_hand.is_some() {
+        return Ok(Outcome::Available { version, by_hand });
     }
     let installed = install(exe, log).await?;
     Ok(Outcome::Installed { version, installed })
@@ -542,7 +558,7 @@ pub fn remember(prefs: &mut Prefs, found: &Outcome) {
     prefs.update_available = match found {
         Outcome::Available {
             version,
-            from_source: false,
+            by_hand: None,
         } => Some(version.clone()),
         _ => None,
     };
@@ -634,13 +650,13 @@ mod tests {
     #[test]
     fn a_found_update_is_remembered_until_installed() {
         let mut p = Prefs::default();
-        let found = |from_source| Outcome::Available {
+        let found = |by_hand| Outcome::Available {
             version: "99.0.0".into(),
-            from_source,
+            by_hand,
         };
-        remember(&mut p, &found(false));
+        remember(&mut p, &found(None));
         assert_eq!(available(&p).as_deref(), Some("99.0.0"));
-        remember(&mut p, &found(true));
+        remember(&mut p, &found(Some("do it yourself")));
         assert_eq!(available(&p), None);
         p.update_available = Some("0.0.1".into());
         assert_eq!(available(&p), None, "left over from before this version");
@@ -677,6 +693,15 @@ short  rdm-linux-x64
         fs::write(&new, b"host").unwrap();
         swap_in(&new, &fresh).unwrap();
         assert_eq!(fs::read(&fresh).unwrap(), b"host");
+    }
+
+    #[tokio::test]
+    async fn a_copy_npm_installed_is_left_to_npm() {
+        let exe = Path::new("/usr/lib/node_modules/rdm-cli/node_modules/rdm-cli-linux-x64/rdm");
+        assert!(by_hand(exe).unwrap().contains("npm install -g rdm-cli@latest"));
+        assert!(by_hand(Path::new("/usr/local/bin/rdm")).is_none());
+        let e = install(exe, &mut |_| {}).await.unwrap_err().to_string();
+        assert!(e.contains("npm install -g"), "{e}");
     }
 
     #[test]

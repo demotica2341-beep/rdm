@@ -29,7 +29,7 @@ downloads to it.
 
 ```text
 ╭────────────────────────────────────────────────────────╮
-│ ✻ Welcome to rdm  v0.3.1                               │
+│ ✻ Welcome to rdm  v0.3.2                               │
 │                                                        │
 │ Paste a link and press Enter to download it.           │
 │ Type / for commands, /help for keys.                   │
@@ -148,6 +148,17 @@ downloads to it.
 
 For the browser extension, see [Use it from the browser](#use-it-from-the-browser).
 To remove rdm later: `install.cmd -Uninstall` (downloads and settings are kept).
+
+### With npm (Windows and Linux)
+
+```sh
+npm install -g rdm-cli
+rdm-host install          # connects your browsers; prints the extension's folder
+```
+
+Update it with `npm install -g rdm-cli@latest`. On Linux it needs glibc 2.39
+or newer (Ubuntu 24.04, Debian 13, Fedora 40). See
+[npm/rdm-cli/README.md](npm/rdm-cli/README.md) for updating and removing.
 
 ### From source
 

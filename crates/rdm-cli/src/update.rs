@@ -18,17 +18,17 @@ pub async fn run(check_only: bool) -> Result<ExitCode> {
         println!("rdm {CURRENT} is the latest version.");
         return Ok(ExitCode::SUCCESS);
     };
+    let exe = std::env::current_exe().context("finding this program")?;
+    let by_hand = update::by_hand(&exe);
     if check_only {
-        println!("rdm {latest} is available (this is {CURRENT}). Run `rdm update` to install it.");
+        println!(
+            "rdm {latest} is available (this is {CURRENT}). {}",
+            by_hand.unwrap_or("Run `rdm update` to install it.")
+        );
         return Ok(ExitCode::SUCCESS);
     }
-    let exe = std::env::current_exe().context("finding this program")?;
-    if update::built_from_source(&exe) {
-        bail!(
-            "rdm {latest} is available, but this rdm was built from source ({}).\n\
-             Update the source and run install.cmd, or use the installed copy.",
-            exe.display()
-        );
+    if let Some(how) = by_hand {
+        bail!("rdm {latest} is available. {how} ({})", exe.display());
     }
     eprintln!("Updating rdm {CURRENT} to {latest}...");
     let done = update::install(&exe, &mut |line| eprintln!("  {line}")).await?;

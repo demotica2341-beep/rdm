@@ -502,7 +502,7 @@ impl Hub {
             }
             Outcome::Available {
                 version,
-                from_source: false,
+                by_hand: None,
             } => self.tell(Outgoing::UpdateAvailable { version }),
             other => tracing::debug!(?other, "update look"),
         }
@@ -541,8 +541,8 @@ impl Session {
             };
             match update::check(&exe, true, &mut |line| tracing::info!("{line}")).await {
                 Ok(Outcome::UpToDate) => fail("rdm is already up to date".into()),
-                Ok(Outcome::Available { .. }) => {
-                    fail("this rdm was built from source; update the source and run install.cmd".into())
+                Ok(Outcome::Available { by_hand, .. }) => {
+                    fail(by_hand.unwrap_or("this rdm can't update itself").into())
                 }
                 Ok(found) => {
                     let _ = lib.update_prefs(|p| update::remember(p, &found));

@@ -6,6 +6,18 @@ Notable changes to rdm. Versions follow [semantic versioning](https://semver.org
 
 Nothing yet.
 
+## 0.3.2 - 2026-12-27
+
+### Added
+
+- An npm package, `rdm-cli`, for Windows and Linux (x64), with the programs
+  and both browser extensions.
+
+### Changed
+
+- `rdm update` and automatic updates leave a copy that npm installed alone,
+  and say how to update it with npm.
+
 ## 0.3.1 - 2026-12-25
 
 ### Fixed

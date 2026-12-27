@@ -32,6 +32,16 @@ jobs:
         run: |
           cargo build --release -p rdm-cli -p rdm-host
           python scripts/check_imports.py target/release/rdm.exe target/release/rdm-host.exe
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install and use the npm packages
+        shell: bash
+        run: |
+          cargo build --release -p rdm-cli -p rdm-host -p rdm-testserver
+          case "$RUNNER_OS" in Windows) p=win32-x64 ;; *) p=linux-x64 ;; esac
+          node npm/build.mjs --$p target/release
+          node scripts/npm_check.mjs
 
   extension:
     runs-on: ubuntu-latest

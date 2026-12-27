@@ -1,0 +1,20 @@
+{
+  "name": "rdm-cli",
+  "version": "0.0.0",
+  "description": "A fast, resumable download manager for the terminal and the browser, written in Rust.",
+  "keywords": ["download", "download-manager", "downloader", "resume", "segmented", "cli", "tui", "terminal", "browser-extension", "rust"],
+  "homepage": "https://github.com/demotica2341-beep/rdm#readme",
+  "bugs": "https://github.com/demotica2341-beep/rdm/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/demotica2341-beep/rdm.git",
+    "directory": "npm/rdm-cli"
+  },
+  "license": "MIT OR Apache-2.0",
+  "bin": {
+    "rdm": "bin/rdm.js",
+    "rdm-host": "bin/rdm-host.js"
+  },
+  "files": ["bin", "lib", "extension", "extension-firefox", "LICENSE-MIT", "LICENSE-APACHE"],
+  "engines": { "node": ">=18" }
+}

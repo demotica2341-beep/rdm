@@ -792,7 +792,7 @@ async fn a_newer_version_is_announced_and_failures_stay_quiet() {
     // Found but not installed: says how to install it.
     let available = Outcome::Available {
         version: "9.9.9".into(),
-        from_source: false,
+        by_hand: None,
     };
     s.app
         .on_msg(Msg::Update(App::update_answer(false, Ok(available))));
